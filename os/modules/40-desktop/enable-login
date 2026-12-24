@@ -1,0 +1,29 @@
+#!/bin/bash
+# Turns on the desktop for one person. With no argument, uses the account made by
+# first-boot setup, and fails without changing anything if there is none yet.
+set -euo pipefail
+user="${1:-$(getent passwd 1000 | cut -d: -f1)}"
+[ -n "$user" ] && [ "$user" != root ] || { echo "no user account yet" >&2; exit 1; }
+if [ $# = 0 ] && [[ "$(getent shadow "$user" | cut -d: -f2)" != \$* ]]; then
+  echo "user '$user' has no password yet; first-boot setup is not finished" >&2
+  exit 1
+fi
+id _greetd >/dev/null
+[ -f /etc/greetd/config.toml.before-aios ] || cp /etc/greetd/config.toml /etc/greetd/config.toml.before-aios
+# The first session logs in automatically; after logging out, a password is required.
+cat > /etc/greetd/config.toml <<C
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/sbin/agreety --cmd aios-session"
+user = "_greetd"
+
+[initial_session]
+command = "aios-session"
+user = "$user"
+C
+systemctl enable greetd.service
+# Pi OS setup selects text mode when it finishes, so this has to come after it.
+systemctl set-default graphical.target
+echo "desktop enabled for $user"

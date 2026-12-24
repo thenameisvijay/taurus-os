@@ -1,0 +1,137 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const get = async (path) => {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+};
+
+let info = null;
+let message = '';
+
+function reading(id, value, note, series, max, high) {
+  const el = $(id);
+  el.querySelector('.value').textContent = value ?? 'No reading';
+  el.querySelector('.note').textContent = note;
+  el.classList.toggle('high', Boolean(high));
+  const pts = series.map((v, i) => [120 - (series.length - 1 - i), v]).filter(([, v]) => v != null);
+  el.querySelector('polyline').setAttribute('points',
+    pts.map(([x, v]) => `${x},${(39 - 38 * Math.min(1, Math.max(0, v / max))).toFixed(1)}`).join(' '));
+}
+
+function showStats({ latest: s, history }) {
+  if (!s) return;
+  const gb = (kb) => (kb / 1048576).toFixed(1);
+  const pct = (n) => (n == null ? null : `${Math.round(n)}%`);
+  const ram = (x) => (x.mem_total_kb ? (100 * x.mem_used_kb) / x.mem_total_kb : null);
+  reading('cpu', pct(s.cpu_percent), s.uptime_s == null ? '' : `Running for ${duration(s.uptime_s)}`,
+    history.map((h) => h.cpu_percent), 100, s.cpu_percent > 90);
+  reading('ram', pct(ram(s)), s.mem_total_kb ? `${gb(s.mem_used_kb)} of ${gb(s.mem_total_kb)} GB in use` : '',
+    history.map(ram), 100, ram(s) > 90);
+  // The Pi 5 begins to slow itself down at 80 °C.
+  const t = s.temp_c;
+  reading('temp', t == null ? null : `${Math.round(t)}°C`,
+    t == null ? '' : t >= 80 ? 'Slowing down to cool off' : t >= 70 ? 'Warm. Slows down at 80°C' : 'Normal',
+    history.map((h) => h.temp_c), 90, t >= 80);
+}
+
+function duration(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+
+function select(button) {
+  document.querySelectorAll('nav [aria-current]').forEach((b) => b.removeAttribute('aria-current'));
+  button.setAttribute('aria-current', 'true');
+}
+
+// Panels run in a sandbox with no access to the API. They ask the desktop by message,
+// and the desktop forwards only capabilities the panel's manifest lists in `uses`.
+let open = null;
+function openPanel(ext, panel, button) {
+  select(button);
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.title = panel.title;
+  frame.src = `/ext/${ext.id}/${panel.entry}`;
+  show('panel');
+  open = { frame, panel, ext };
+  $('panel').replaceChildren(frame);
+}
+
+const views = ['home', 'chat', 'models', 'panel'];
+function show(view) {
+  open = null;
+  $('panel').replaceChildren();
+  for (const v of views) $(v).hidden = v !== view;
+  document.dispatchEvent(new CustomEvent('view', { detail: view }));
+}
+function openView(name) {
+  select($('dock').querySelector(`[data-view=${name}]`));
+  show(name);
+}
+
+window.addEventListener('message', async (e) => {
+  if (!open || e.source !== open.frame.contentWindow) return;
+  const { id, capability, args } = e.data ?? {};
+  if (typeof capability !== 'string') return;
+  const answer = (body) => e.source.postMessage({ id, ...body }, '*');
+  if (!open.panel.uses.includes(capability)) {
+    answer({ error: { code: 'not_declared', message: `This panel does not declare '${capability}'` } });
+    return;
+  }
+  try {
+    const r = await fetch(`/v1/capabilities/${encodeURIComponent(capability)}/invoke`, {
+      method: 'POST', headers: { 'X-AIOS-Client': `panel:${open.ext.id}` }, body: JSON.stringify(args ?? {}),
+    });
+    answer(await r.json());
+  } catch {
+    answer({ error: { code: 'unreachable', message: 'The system service is not responding' } });
+  }
+});
+
+document.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => openView(b.dataset.view); });
+
+$('terminal').onclick = () => {
+  const bridge = window.webkit?.messageHandlers?.aios;
+  if (bridge) bridge.postMessage('terminal');
+  else {
+    message = 'The terminal opens on the device itself, not in a browser';
+    setTimeout(() => { message = ''; }, 5000);
+    status(true);
+  }
+};
+
+function status(online) {
+  $('status').textContent = message || (!online ? 'System service is not responding. Retrying.'
+    : info?.simulated ? 'Simulated readings, not a real device' : 'System service running');
+}
+
+async function start() {
+  info = await get('/v1/info');
+  $('device').textContent = [info.device, info.kernel && `Linux ${info.kernel}`, `AIOS ${info.version}`].filter(Boolean).join(', ');
+  const { extensions, problems } = await get('/v1/extensions');
+  $('panels').replaceChildren(...extensions.flatMap((ext) => ext.panels.map((panel) => {
+    const b = document.createElement('button');
+    b.textContent = panel.title;
+    b.onclick = () => openPanel(ext, panel, b);
+    return b;
+  })));
+  $('problems').hidden = !problems.length;
+  $('problems').textContent = problems.map((p) => `Extension not loaded: ${p.path}. ${p.error}`).join('\n');
+}
+
+async function tick() {
+  let online = true;
+  try {
+    if (!info) await start();
+    showStats(await get('/v1/stats'));
+  } catch {
+    online = false;
+    info = null;
+  }
+  status(online);
+  $('clock').textContent = new Date().toLocaleString([], { weekday: 'long', hour: '2-digit', minute: '2-digit' });
+  setTimeout(tick, 1000);
+}
+tick();

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIOS</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav id="dock" aria-label="Apps">
+  <button data-view="home" aria-current="true">Home</button>
+  <button data-view="chat">Chat</button>
+  <button data-view="models">Models</button>
+  <button id="terminal">Terminal</button>
+  <div id="panels"></div>
+</nav>
+<main>
+  <section id="home">
+    <header>
+      <h1>AIOS</h1>
+      <p id="device">Connecting to the system service</p>
+    </header>
+    <div id="readings">
+      <article id="cpu"><h2>Processor</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
+      <article id="ram"><h2>Memory</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
+      <article id="temp"><h2>Temperature</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
+    </div>
+    <p id="problems" hidden></p>
+  </section>
+  <section id="chat" hidden>
+    <div id="log" aria-live="polite"></div>
+    <div id="nomodel" hidden><p>No model is running. Chat needs one, and it works without the internet once downloaded.</p><button class="action" id="gomodels">Choose a model</button></div>
+    <form id="ask">
+      <textarea id="text" rows="1" aria-label="Message" placeholder="Ask something"></textarea>
+      <button class="action" id="send">Send</button>
+      <button class="plain" id="clear" type="button">New chat</button>
+    </form>
+  </section>
+  <section id="models" hidden>
+    <h2 class="title">Models</h2>
+    <p id="engine" class="lead"></p>
+    <p id="aierror" role="alert" hidden></p>
+    <ul id="list"></ul>
+    <p id="space" class="lead"></p>
+  </section>
+  <section id="panel" hidden></section>
+</main>
+<footer><span id="status" role="status"></span><time id="clock"></time></footer>
+<script src="/app.js"></script>
+<script src="/ai.js"></script>
+</body>
+</html>

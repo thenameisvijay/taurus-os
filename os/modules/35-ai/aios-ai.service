@@ -1,0 +1,36 @@
+[Unit]
+Description=AIOS AI service
+
+[Service]
+ExecStart=/usr/bin/aios-ai
+User=aios-ai
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+RuntimeDirectory=aios-ai
+RuntimeDirectoryMode=0750
+StateDirectory=aios-ai
+StateDirectoryMode=0750
+Environment=PYTHONUNBUFFERED=1
+
+# The desktop comes first: AI gets a smaller share of a busy processor, a memory limit,
+# and is the first to be stopped if memory runs out.
+CPUWeight=40
+MemoryMax=3G
+OOMScoreAdjust=600
+OOMPolicy=continue
+
+# May use the network, to download models, but cannot change the system.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

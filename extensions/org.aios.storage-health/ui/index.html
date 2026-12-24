@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Storage</title><style>
+:root { color-scheme: dark; }
+body { margin: 0; padding: clamp(20px, 5vmin, 64px); background: #1c1622; color: #f3ecf4; font: 16px/1.45 Inter, system-ui, sans-serif; }
+h1 { margin: 0 0 8px; font-size: 34px; letter-spacing: -.03em; } p, dt { color: #b9a9bf; margin: 0; }
+dl { max-width: 560px; margin: 28px 0; } dl div { display: flex; justify-content: space-between; padding: 14px 0; border-top: 1px solid #43374d; }
+dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+</style></head>
+<body><h1>Storage</h1><p id="state">Checking the SD card</p>
+<dl hidden><div><dt>Free space</dt><dd id="free"></dd></div><div><dt>Total</dt><dd id="total"></dd></div><div><dt>Written since start-up</dt><dd id="written"></dd></div></dl>
+<script>
+'use strict';
+const size = (kb) => kb == null ? 'No reading' : kb >= 1048576 ? `${(kb / 1048576).toFixed(1)} GB` : `${(kb / 1024).toFixed(1)} MB`;
+const $ = (id) => document.getElementById(id);
+addEventListener('message', (e) => {
+  if (e.source !== parent) return;
+  const { result, error } = e.data;
+  if (error) { $('state').textContent = `Could not check the SD card. ${error.message}.`; return; }
+  $('free').textContent = size(result.free_kb);
+  $('total').textContent = size(result.total_kb);
+  $('written').textContent = size(result.written_since_boot_kb);
+  document.querySelector('dl').hidden = false;
+  const low = result.free_kb != null && result.free_kb < 2 * 1048576;
+  $('state').textContent = low ? 'Space is low. AI models need room to download.' : 'SD card wear depends on how much is written, so AIOS keeps live readings in memory.';
+});
+const ask = () => parent.postMessage({ id: 1, capability: 'storage.health' }, '*');
+ask(); setInterval(ask, 10000);
+</script></body></html>

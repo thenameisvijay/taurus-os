@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <keyboard>
+    <default/>
+    <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+  </keyboard>
+  <windowRules>
+    <!-- The desktop fills the screen and stays behind every other window. -->
+    <windowRule identifier="os.aios.shell" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes">
+      <action name="Maximize"/>
+      <action name="ToggleAlwaysOnBottom"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>

@@ -1,0 +1,7 @@
+target/
+__pycache__/
+.DS_Store
+/releases/
+/downloads/
+/build/
+/.claude/

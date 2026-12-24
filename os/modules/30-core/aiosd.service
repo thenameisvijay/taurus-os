@@ -1,0 +1,27 @@
+[Unit]
+Description=AIOS core service
+
+[Service]
+ExecStart=/usr/bin/aiosd /etc/aios/aios.json
+User=aiosd
+Restart=on-failure
+RestartSec=2
+MemoryMax=128M
+TasksMax=64
+
+# Local-only and read-only: it has no way to change the system.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

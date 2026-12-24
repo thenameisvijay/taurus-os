@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Run AIOS on a development machine with made-up Raspberry Pi readings.
+
+Usage: python3 dev/simulate.py [your-extensions-dir]   then open http://127.0.0.1:7070
+"""
+import json, math, os, pathlib, random, subprocess, sys, tempfile, time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+core = ROOT / "core/aiosd"
+subprocess.run(["cargo", "build", "--manifest-path", str(core / "Cargo.toml")], check=True)
+
+with tempfile.TemporaryDirectory(prefix="aios-sim-") as tmp:
+    sim = pathlib.Path(tmp)
+
+    def put(rel, text):
+        p = sim / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        q = p.with_name(p.name + ".new")
+        q.write_text(text)
+        q.replace(p)
+
+    busy = idle = 0
+    def step(t):
+        global busy, idle
+        load = 0.25 + 0.2 * math.sin(t / 9) + random.random() * 0.1
+        busy += int(400 * load); idle += int(400 * (1 - load))
+        put("proc/stat", f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n")
+        put("proc/meminfo", f"MemTotal: 4147200 kB\nMemAvailable: {int(2900000 - 500000 * load)} kB\nSwapTotal: 2097152 kB\nSwapFree: 2097152 kB\n")
+        put("sys/class/thermal/thermal_zone0/temp", f"{int(48000 + 20000 * load)}\n")
+        put("proc/uptime", f"{t + 4000:.2f} 0\n")
+        put("sys/block/mmcblk0/stat", f"1 0 8 0 1 0 {int(180000 + t * 40)} 0 0 0 0\n")
+
+    put("proc/pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+    put("proc/device-tree/model", "Raspberry Pi 5 Model B\0")
+    put("proc/sys/kernel/osrelease", "6.18-simulated\n")
+    put("aios-sim/df", "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mmcblk0p2 61000000 5200000 53000000 9% /\n")
+    step(0)
+    put("aios.json", json.dumps({"ui_dir": str(ROOT / "shell/ui"), "extension_dirs": [str(ROOT / "extensions"), *sys.argv[1:]]}))
+    p = subprocess.Popen([str(core / "target/debug/aiosd"), str(sim / "aios.json")], env={**os.environ, "AIOS_SYSROOT": tmp})
+    try:
+        t = 0
+        while p.poll() is None:
+            t += 1; step(t); time.sleep(1)
+    finally:
+        p.terminate()

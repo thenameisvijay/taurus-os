@@ -1,0 +1,18 @@
+{
+  "api": "aios.extension/v1",
+  "id": "org.aios.storage-health",
+  "name": "Storage health",
+  "version": "0.1.0",
+  "description": "Shows SD card space and how much has been written since boot.",
+  "capabilities": [
+    {
+      "name": "storage.health",
+      "description": "Report free space on the system drive and data written to the SD card since boot.",
+      "risk": "read",
+      "exec": ["bin/storage-health"]
+    }
+  ],
+  "panels": [
+    { "id": "storage", "title": "Storage", "entry": "index.html", "uses": ["storage.health"] }
+  ]
+}
