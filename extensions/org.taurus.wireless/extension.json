@@ -1,0 +1,221 @@
+{
+  "api": "taurus.extension/v1",
+  "id": "org.taurus.wireless",
+  "name": "Network and Bluetooth",
+  "version": "0.2.0",
+  "description": "Connection status, and Wi-Fi and Bluetooth connections.",
+  "capabilities": [
+    {
+      "name": "network.status",
+      "title": "Network and Bluetooth status",
+      "description": "Check whether this device is online, which network it uses, and if Wi-Fi and Bluetooth are on.",
+      "risk": "read",
+      "exec": [
+        "bin/wireless",
+        "status"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "wifi.power",
+      "title": "Switch Wi-Fi on or off",
+      "description": "Switch Wi-Fi on or off.",
+      "risk": "change",
+      "runs_as": "system",
+      "undo": "wifi.power",
+      "args": {
+        "on": {
+          "type": "boolean",
+          "description": "true to switch on, false to switch off"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "wifi-power",
+        "{on}"
+      ],
+      "timeout_ms": 20000
+    },
+    {
+      "name": "bluetooth.power",
+      "title": "Switch Bluetooth on or off",
+      "description": "Switch Bluetooth on or off.",
+      "risk": "change",
+      "runs_as": "system",
+      "undo": "bluetooth.power",
+      "args": {
+        "on": {
+          "type": "boolean",
+          "description": "true to switch on, false to switch off"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "bluetooth-power",
+        "{on}"
+      ],
+      "timeout_ms": 20000
+    },
+    {
+      "name": "wifi.list",
+      "title": "Wi-Fi networks nearby",
+      "description": "List the Wi-Fi networks in range.",
+      "risk": "read",
+      "runs_as": "system",
+      "ai": false,
+      "exec": [
+        "bin/wireless",
+        "wifi-list"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "wifi.connect",
+      "title": "Connect to Wi-Fi",
+      "description": "Join a Wi-Fi network. An empty password uses the saved one.",
+      "risk": "change",
+      "runs_as": "system",
+      "ai": false,
+      "undo": "wifi.disconnect",
+      "args": {
+        "network": {
+          "type": "string",
+          "max_length": 32,
+          "description": "Network name"
+        },
+        "password": {
+          "type": "string",
+          "max_length": 128,
+          "secret": true
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "wifi-connect",
+        "{network}"
+      ],
+      "timeout_ms": 60000
+    },
+    {
+      "name": "wifi.disconnect",
+      "title": "Disconnect from Wi-Fi",
+      "description": "Leave a Wi-Fi network.",
+      "risk": "change",
+      "runs_as": "system",
+      "ai": false,
+      "undo": "wifi.connect",
+      "args": {
+        "network": {
+          "type": "string",
+          "max_length": 32,
+          "description": "Network name"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "wifi-disconnect",
+        "{network}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "wifi.forget",
+      "title": "Forget a Wi-Fi network",
+      "description": "Delete a saved network and its password.",
+      "risk": "irreversible",
+      "runs_as": "system",
+      "ai": false,
+      "args": {
+        "network": {
+          "type": "string",
+          "max_length": 32,
+          "description": "Network name"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "wifi-forget",
+        "{network}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "bluetooth.list",
+      "title": "Bluetooth devices nearby",
+      "description": "List paired devices and those in pairing mode.",
+      "risk": "read",
+      "runs_as": "system",
+      "ai": false,
+      "exec": [
+        "bin/wireless",
+        "bluetooth-list"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "bluetooth.connect",
+      "title": "Connect a Bluetooth device",
+      "description": "Connect a device, pairing it first if needed.",
+      "risk": "change",
+      "runs_as": "system",
+      "ai": false,
+      "undo": "bluetooth.disconnect",
+      "args": {
+        "address": {
+          "type": "string",
+          "max_length": 17,
+          "description": "Device address"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "bluetooth-connect",
+        "{address}"
+      ],
+      "timeout_ms": 60000
+    },
+    {
+      "name": "bluetooth.disconnect",
+      "title": "Disconnect a Bluetooth device",
+      "description": "Disconnect a device but keep it paired.",
+      "risk": "change",
+      "runs_as": "system",
+      "ai": false,
+      "undo": "bluetooth.connect",
+      "args": {
+        "address": {
+          "type": "string",
+          "max_length": 17,
+          "description": "Device address"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "bluetooth-disconnect",
+        "{address}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "bluetooth.forget",
+      "title": "Forget a Bluetooth device",
+      "description": "Unpair a device.",
+      "risk": "irreversible",
+      "runs_as": "system",
+      "ai": false,
+      "args": {
+        "address": {
+          "type": "string",
+          "max_length": 17,
+          "description": "Device address"
+        }
+      },
+      "exec": [
+        "bin/wireless",
+        "bluetooth-forget",
+        "{address}"
+      ],
+      "timeout_ms": 30000
+    }
+  ]
+}

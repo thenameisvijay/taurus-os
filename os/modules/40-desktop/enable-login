@@ -9,20 +9,22 @@ if [ $# = 0 ] && [[ "$(getent shadow "$user" | cut -d: -f2)" != \$* ]]; then
   exit 1
 fi
 id _greetd >/dev/null
-[ -f /etc/greetd/config.toml.before-aios ] || cp /etc/greetd/config.toml /etc/greetd/config.toml.before-aios
+[ -f /etc/greetd/config.toml.before-taurus ] || cp /etc/greetd/config.toml /etc/greetd/config.toml.before-taurus
 # The first session logs in automatically; after logging out, a password is required.
 cat > /etc/greetd/config.toml <<C
 [terminal]
 vt = 7
 
 [default_session]
-command = "/usr/sbin/agreety --cmd aios-session"
+command = "/usr/sbin/agreety --cmd taurus-session"
 user = "_greetd"
 
 [initial_session]
-command = "aios-session"
+command = "taurus-session"
 user = "$user"
 C
+install -d /etc/taurus
+echo "$user" > /etc/taurus/desktop-user   # whose files approved actions may touch
 systemctl enable greetd.service
 # Pi OS setup selects text mode when it finishes, so this has to come after it.
 systemctl set-default graphical.target

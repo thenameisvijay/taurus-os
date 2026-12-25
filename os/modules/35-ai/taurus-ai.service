@@ -1,0 +1,38 @@
+[Unit]
+Description=Taurus OS AI service
+
+[Service]
+ExecStart=/usr/bin/taurus-ai
+User=taurus-ai
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+RuntimeDirectory=taurus-ai
+RuntimeDirectoryMode=0750
+StateDirectory=taurus-ai
+StateDirectoryMode=0750
+Environment=PYTHONUNBUFFERED=1
+
+# The desktop comes first: AI gets a smaller share of a busy processor, a memory limit,
+# and is the first to be stopped if memory runs out.
+CPUWeight=40
+MemoryMax=3G
+OOMScoreAdjust=600
+OOMPolicy=continue
+
+# May use the network, to download models, but cannot change the system.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# It must never reach the core service's API, where actions are approved.
+IPAddressDeny=127.0.0.0/8 ::1/128
+
+[Install]
+WantedBy=multi-user.target

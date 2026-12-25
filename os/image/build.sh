@@ -2,7 +2,7 @@
 # Runs inside the container started by build-image.sh.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-img=/work/aios.img
+img=/work/taurus.img
 root=/mnt/root
 extra_mb=1500   # room for the desktop; the card's free space is added on first boot
 
@@ -32,7 +32,7 @@ mkdir -p "$root"
 mount "$root_dev" "$root"
 mount "$boot_dev" "$root/boot/firmware"
 
-echo "==> install AIOS"
+echo "==> install Taurus OS"
 mount --bind /dev "$root/dev"; mount --bind /dev/pts "$root/dev/pts"
 mount -t proc proc "$root/proc"; mount -t sysfs -o ro sysfs "$root/sys"
 mount -t tmpfs tmpfs "$root/run"; mount -t tmpfs tmpfs "$root/tmp"
@@ -41,11 +41,11 @@ cp -p "$root/etc/machine-id" /work/machine-id
 cat /etc/resolv.conf > "$root/etc/resolv.conf"
 # Stops packages from starting services inside the build.
 printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"; chmod +x "$root/usr/sbin/policy-rc.d"
-mkdir "$root/tmp/aios"
-tar -C /src --exclude=target --exclude=./releases --exclude=./downloads --exclude=./build --exclude=./.git -cf - . | tar -C "$root/tmp/aios" -xf -
+mkdir "$root/tmp/taurus"
+tar -C /src --exclude=target --exclude=./releases --exclude=./downloads --exclude=./build --exclude=./.git -cf - . | tar -C "$root/tmp/taurus" -xf -
 cp -r /work/prebuilt/arm64 "$root/tmp/prebuilt"
 chroot "$root" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 \
-  AIOS_IMAGE=1 AIOS_PREBUILT=/tmp/prebuilt bash /tmp/aios/os/install.sh
+  TAURUS_IMAGE=1 TAURUS_PREBUILT=/tmp/prebuilt bash /tmp/taurus/os/install.sh
 
 echo "==> clean up"
 chroot "$root" apt-get clean
@@ -58,7 +58,7 @@ e2fsck -fp "$root_dev" || [ $? -le 1 ]
 losetup -d "$root_dev"; losetup -d "$boot_dev"; root_dev=; boot_dev=
 
 echo "==> compress"
-name="aios-0.2.0-rpi5"
+name="taurus-0.3.0-rpi5"
 xz -T0 -3 -c "$img" > "/out/$name.img.xz"
 (cd /out && sha256sum "$name.img.xz" > "$name.img.xz.sha256")
 ls -lh /out

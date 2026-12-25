@@ -1,0 +1,6 @@
+[Unit]
+Description=Set the Wi-Fi country to %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/raspi-config nonint do_wifi_country %i

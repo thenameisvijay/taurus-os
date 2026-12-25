@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Stands in for the AI service in the simulator. Replies are canned: no model runs."""
+import http.server, json, os, re, socketserver, sys, time
+
+MODELS = {"small": ("Pretend small model", False), "large": ("Pretend large model", True)}
+state = {"model": "large", "state": "ready"}
+ACTIONS = [(r"hot|temperature|memory", "system.status", {}), (r"internet|online|connected", "network.status", {}),
+           (r"bluetooth", "bluetooth.power", {"on": False}), (r"restart|reboot", "system.restart", {}), (r"download|folder", "files.list", {"folder": "Downloads"})]
+
+
+def status():
+    return {"engine": {**state, "error": None, "actions": state["state"] == "ready" and MODELS[state["model"]][1]},
+            "disk_free": 48 * 10**9,
+            "models": [{"id": i, "name": n, "summary": "Canned replies for trying the desktop.", "license": "None", "size": 10**9, "state": "installed"} for i, (n, _) in MODELS.items()]}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    log_message = lambda *_: None
+    address_string = lambda _: "local"
+
+    def reply(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_GET(self):
+        self.reply(status())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
+        if m := re.search(r"/models/(\w+)/start", self.path):
+            state.update(model=m[1], state="ready")
+        elif self.path.endswith("/stop"):
+            state.update(model=None, state="stopped")
+        if not self.path.endswith("/chat"):
+            return self.reply(status())
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        last = body["messages"][-1]
+        action = last["role"] == "user" and body.get("actions") and next((a for a in ACTIONS if re.search(a[0], last["content"].lower())), None)
+        time.sleep(1.5)
+        if action:
+            self.line({"action": {"name": action[1], "args": action[2]}})
+        else:
+            text = f"This is what came back: {last['content']}" if last["role"] == "tool" else "This is a pretend reply, so you can see how the desktop behaves while an answer arrives. On the device, a real model writes here."
+            for word in re.findall(r"\S+\s*", text):
+                self.line({"text": word})
+                time.sleep(0.09)
+        self.line({"done": True, "cut_short": False, "tokens_per_second": 11.0})
+
+    def line(self, event):
+        self.wfile.write(json.dumps(event).encode() + b"\n")
+        self.wfile.flush()
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+Server(sys.argv[1], Handler).serve_forever()

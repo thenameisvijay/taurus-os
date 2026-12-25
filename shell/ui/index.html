@@ -3,50 +3,125 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AIOS</title>
+<title>Taurus OS</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
+  <symbol id="i-models" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 9.5l3 2.5-3 2.5M12.5 15H17"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.2-5.1M19 3.5V8h-4.5"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5V12M7 6.6a7.5 7.5 0 1 0 10 0"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0M6.2 13a8.4 8.4 0 0 1 11.6 0M9.3 16.4a3.9 3.9 0 0 1 5.4 0"/><circle cx="12" cy="19" r=".8"/></symbol>
+  <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 8l10 8-5 4.5v-17L17 8 7 16"/></symbol>
+  <symbol id="i-off" viewBox="0 0 24 24"><path d="M4 4l16 16"/></symbol>
+</svg>
 <nav id="dock" aria-label="Apps">
-  <button data-view="home" aria-current="true">Home</button>
-  <button data-view="chat">Chat</button>
-  <button data-view="models">Models</button>
-  <button id="terminal">Terminal</button>
-  <div id="panels"></div>
+  <div id="menu">
+    <p id="brand" aria-hidden="true">T<span class="label">aurus OS</span></p>
+    <button data-view="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><span class="label">Chat</span></button>
+    <button data-view="models"><svg class="icon" aria-hidden="true"><use href="#i-models"/></svg><span class="label">Models</span></button>
+    <button data-view="activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span class="label">Activity</span></button>
+    <button id="terminal"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span class="label">Terminal</span></button>
+    <div id="panels"></div>
+  </div>
+  <div id="readings">
+    <article id="cpu" aria-label="Processor">
+      <div class="gauge"><canvas width="94" height="94" aria-hidden="true"></canvas><p class="value">–</p></div>
+      <p class="short" aria-hidden="true">CPU</p>
+      <div class="more"><h2>Processor</h2><p class="note"></p><svg class="graph" viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+    </article>
+    <article id="ram" aria-label="Memory">
+      <div class="gauge"><canvas width="94" height="94" aria-hidden="true"></canvas><p class="value">–</p></div>
+      <p class="short" aria-hidden="true">RAM</p>
+      <div class="more"><h2>Memory</h2><p class="note"></p><svg class="graph" viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+    </article>
+    <article id="temp" aria-label="Temperature">
+      <div class="gauge"><canvas width="94" height="94" aria-hidden="true"></canvas><p class="value">–</p></div>
+      <p class="short" aria-hidden="true">Temp</p>
+      <div class="more"><h2>Temperature</h2><p class="note"></p><svg class="graph" viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+    </article>
+  </div>
+  <div id="power">
+    <button id="restart"><svg class="icon" aria-hidden="true"><use href="#i-restart"/></svg><span class="label">Restart</span></button>
+    <button id="shutdown"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><span class="label">Shut down</span></button>
+  </div>
 </nav>
+<header id="bar">
+  <span id="status" role="status"></span>
+  <button id="wifibutton" class="quick" popovertarget="wifipanel" aria-label="Wi-Fi"><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg></button>
+  <button id="btbutton" class="quick" popovertarget="btpanel" aria-label="Bluetooth"><svg class="icon" aria-hidden="true"><use href="#i-bluetooth"/></svg></button>
+  <button id="clock" class="quick" popovertarget="clockpanel"></button>
+</header>
+<div id="wifipanel" class="popover" popover aria-label="Wi-Fi">
+  <div class="head"><h2>Wi-Fi</h2><button role="switch" class="switch" id="wifiswitch" aria-label="Wi-Fi"></button></div>
+  <p class="say" role="status"></p>
+  <ul></ul>
+  <button class="plain again">Look again</button>
+</div>
+<div id="btpanel" class="popover" popover aria-label="Bluetooth">
+  <div class="head"><h2>Bluetooth</h2><button role="switch" class="switch" id="btswitch" aria-label="Bluetooth"></button></div>
+  <p class="say" role="status"></p>
+  <ul></ul>
+  <button class="plain again">Look again</button>
+</div>
+<div id="clockpanel" class="popover" popover aria-label="Date and time">
+  <p id="longtime"></p>
+  <p id="longdate"></p>
+  <p id="synced"></p>
+  <form id="region">
+    <label for="country">Country</label><select id="country"></select>
+    <label for="zone">Time zone</label><select id="zone"></select>
+    <p class="say" role="status"></p>
+    <button class="action" id="saveregion">Save</button>
+  </form>
+  <div class="head setting"><span id="motionlabel">Animations</span><button role="switch" class="switch" id="motion" aria-labelledby="motionlabel"></button></div>
+</div>
 <main>
-  <section id="home">
-    <header>
-      <h1>AIOS</h1>
-      <p id="device">Connecting to the system service</p>
-    </header>
-    <div id="readings">
-      <article id="cpu"><h2>Processor</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
-      <article id="ram"><h2>Memory</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
-      <article id="temp"><h2>Temperature</h2><p class="value">–</p><p class="note"></p><svg viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></article>
+  <section id="chat">
+    <div id="talk">
+      <header id="welcome"><h1>Taurus OS</h1><p id="device">Connecting to the system service</p></header>
+      <div id="log" aria-live="polite"></div>
+      <div id="nomodel" hidden><p>No model is running. Chat needs one, and it works without the internet once downloaded.</p><button class="action" id="gomodels">Choose a model</button></div>
+      <div id="ideas" hidden></div>
+      <form id="ask">
+        <textarea id="text" rows="1" aria-label="Message" placeholder="Ask something"></textarea>
+        <button class="action" id="send">Send</button>
+        <button class="plain" id="clear" type="button">New chat</button>
+      </form>
     </div>
-    <p id="problems" hidden></p>
-  </section>
-  <section id="chat" hidden>
-    <div id="log" aria-live="polite"></div>
-    <div id="nomodel" hidden><p>No model is running. Chat needs one, and it works without the internet once downloaded.</p><button class="action" id="gomodels">Choose a model</button></div>
-    <form id="ask">
-      <textarea id="text" rows="1" aria-label="Message" placeholder="Ask something"></textarea>
-      <button class="action" id="send">Send</button>
-      <button class="plain" id="clear" type="button">New chat</button>
-    </form>
+    <div id="core"><canvas id="corecanvas" aria-hidden="true"></canvas><div id="corewords" aria-hidden="true"><span id="corestate"></span><span id="corenote"></span></div></div>
   </section>
   <section id="models" hidden>
     <h2 class="title">Models</h2>
     <p id="engine" class="lead"></p>
     <p id="aierror" role="alert" hidden></p>
-    <ul id="list"></ul>
+    <ul id="list" class="rows"></ul>
     <p id="space" class="lead"></p>
+  </section>
+  <section id="activity" hidden>
+    <h2 class="title">Activity</h2>
+    <p class="lead">Everything the AI looked at, and every change made through Taurus OS.</p>
+    <p id="problems" hidden></p>
+    <p id="activityerror" role="alert" hidden></p>
+    <ul id="events" class="rows"></ul>
   </section>
   <section id="panel" hidden></section>
 </main>
-<footer><span id="status" role="status"></span><time id="clock"></time></footer>
+<dialog id="approval" aria-labelledby="apptitle" aria-describedby="appwhy">
+  <p id="appwho"></p>
+  <h2 id="apptitle"></h2>
+  <dl id="appargs"></dl>
+  <p id="appwhy"></p>
+  <div class="actions"><button class="plain" id="appno">Cancel</button><button class="action" id="appyes">Approve</button></div>
+</dialog>
 <script src="/app.js"></script>
+<script src="/core.js"></script>
+<script src="/actions.js"></script>
 <script src="/ai.js"></script>
+<script src="/bar.js"></script>
 </body>
 </html>

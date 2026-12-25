@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Stands in for real hardware in the simulator: pretend networks, devices and settings."""
+import json, os, pathlib, sys, time
+
+root = pathlib.Path(os.environ["TAURUS_SYSROOT"])
+file = root / "taurus-sim/device.json"
+s = json.loads(file.read_text()) if file.exists() else {
+    "wifi": True, "bluetooth": True, "country": None, "zone": "Europe/London", "on": None, "saved": ["Library"],
+    "device": None, "paired": ["AA:00"]}
+name, args = sys.argv[1], sys.argv[2:]
+NETWORKS = [("Home", 88, True), ("Library", 61, False), ("Neighbour with a rather long network name", 34, True)]
+DEVICES = [("AA:00", "Desk keyboard", "Keyboard"), ("AA:01", "Travel mouse", "Mouse"), ("AA:02", "Headphones", "Sound")]
+ZONES = [("AU", "Australia", ["Australia/Sydney", "Australia/Perth"]), ("GB", "Britain (UK)", ["Europe/London"]),
+         ("IN", "India", ["Asia/Kolkata"]), ("US", "United States", ["America/New_York", "America/Los_Angeles"])]
+
+
+def fail(why):
+    print(json.dumps({"error": why}))
+    sys.exit(1)
+
+
+def switch(key, label):
+    before, s[key] = s[key], args[0] == "true"
+    return {"message": f"{label} is now {'on' if s[key] else 'off'}.", "undo": {"on": before}}
+
+
+out = {"message": "Done."}
+if name == "network.status":
+    out = {"online": "full" if s["on"] else "none", "wifi": "on" if s["wifi"] else "off", "bluetooth": "on" if s["bluetooth"] else "off",
+           "connections": [{"name": s["on"], "type": "802-11-wireless", "device": "wlan0"}] if s["on"] and s["wifi"] else []}
+elif name == "wifi.power":
+    out = switch("wifi", "Wi-Fi")
+elif name == "bluetooth.power":
+    out = switch("bluetooth", "Bluetooth")
+elif name == "wifi.list":
+    time.sleep(1)
+    out = {"networks": [{"name": n, "signal": q, "locked": l, "supported": True, "saved": n in s["saved"], "connected": n == s["on"]} for n, q, l in NETWORKS]}
+elif name == "wifi.connect":
+    time.sleep(1)
+    if args[0] not in s["saved"] and json.load(sys.stdin)["password"] != "password":
+        fail(f"'{args[0]}' did not accept the password.")
+    s["on"] = args[0]
+    s["saved"] = sorted({*s["saved"], args[0]})
+    out = {"message": f"Connected to {args[0]}.", "undo": {"network": args[0]}}
+elif name == "wifi.disconnect":
+    s["on"] = None
+    out = {"message": f"Disconnected from {args[0]}.", "undo": {"network": args[0], "password": ""}}
+elif name == "wifi.forget":
+    s["saved"].remove(args[0])
+    s["on"] = None if s["on"] == args[0] else s["on"]
+elif name == "bluetooth.list":
+    time.sleep(1)
+    out = {"devices": [{"address": a, "name": n, "kind": k, "paired": a in s["paired"], "connected": a == s["device"], "signal": -50} for a, n, k in DEVICES]}
+elif name == "bluetooth.connect":
+    s["device"] = args[0]
+    s["paired"] = sorted({*s["paired"], args[0]})
+    out = {"message": "Connected.", "undo": {"address": args[0]}}
+elif name == "bluetooth.disconnect":
+    s["device"] = None
+    out = {"message": "Disconnected.", "undo": {"address": args[0]}}
+elif name == "bluetooth.forget":
+    s["paired"].remove(args[0])
+    s["device"] = None
+elif name == "region.status":
+    out = {"country": s["country"], "zone": s["zone"], "countries": [{"code": c, "name": n, "zones": z} for c, n, z in ZONES]}
+elif name in ("region.set", "system.set-timezone"):
+    out = {"message": f"The time zone is now {args[-1]}.", "undo": {"zone": s["zone"]}}
+    if name == "region.set":
+        out["undo"]["country"] = s["country"] or args[0]
+        s["country"] = args[0]
+    s["zone"] = args[-1]
+    link = root / "etc/localtime"
+    link.unlink(missing_ok=True)
+    link.symlink_to(f"/usr/share/zoneinfo/{s['zone']}")
+elif name in ("system.restart", "system.shutdown"):
+    out = {"message": "The simulator does not restart or shut down."}
+file.write_text(json.dumps(s))
+print(json.dumps(out))

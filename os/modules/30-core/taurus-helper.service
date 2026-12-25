@@ -1,0 +1,31 @@
+[Unit]
+Description=Taurus OS action helper
+Before=taurusd.service
+
+[Service]
+ExecStart=/usr/bin/taurusd helper /etc/taurus/taurus.json
+Group=taurusd
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=taurus-helper
+RuntimeDirectoryMode=0750
+MemoryMax=256M
+TasksMax=64
+
+# Runs approved actions as the desktop user, or as root by asking system services over
+# D-Bus. It has no network, and root's special powers are removed except those needed to
+# become the desktop user. An extension that needs more can add a drop-in for this unit.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target
