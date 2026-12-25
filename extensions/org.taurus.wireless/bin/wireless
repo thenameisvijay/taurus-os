@@ -1,0 +1,390 @@
+#!/usr/bin/python3
+"""Network and Bluetooth actions, through NetworkManager and BlueZ.
+
+A Wi-Fi password arrives on standard input, so it never appears in a list of processes.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+ADAPTER = "/org/bluez/hci0"
+SECURE = 8   # Shortest password WPA allows.
+
+
+def fail(why):
+    print(json.dumps({"error": why}))
+    sys.exit(1)
+
+
+def run(*command):
+    try:
+        r = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def words(on):
+    return {True: "on", False: "off", None: "not available"}[on]
+
+
+# ---- Status and switches: small and quick, because the desktop asks often.
+
+def bluetooth_present():
+    """Asking BlueZ without an adapter makes D-Bus wait 25 seconds for a service that will not start."""
+    return os.path.isdir("/sys/class/bluetooth") and bool(os.listdir("/sys/class/bluetooth"))
+
+
+def bluetooth_on():
+    if not bluetooth_present():
+        return None
+    state = run("busctl", "get-property", "org.bluez", ADAPTER, "org.bluez.Adapter1", "Powered")
+    return None if state is None else state == "b true"
+
+
+def wifi_on():
+    if "wifi" not in (run("nmcli", "-t", "-f", "TYPE", "device") or "").split():
+        return None
+    state = run("nmcli", "radio", "wifi")
+    return None if state is None else state == "enabled"
+
+
+def status():
+    active = run("nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active")
+    connections = [l for l in (active or "").splitlines() if ":loopback:" not in l]
+    return {
+        "online": run("nmcli", "-t", "networking", "connectivity") or "unknown",
+        "connections": [dict(zip(("name", "type", "device"), l.replace("\\:", "·").split(":"))) for l in connections],
+        "wifi": words(wifi_on()), "bluetooth": words(bluetooth_on()),
+    }
+
+
+def switch(name, before, on, *command):
+    if before is None:
+        fail(f"No {name} adapter was found.")
+    if before == on:
+        return {"message": f"{name} was already {words(on)}."}
+    if run(*command) is None:
+        fail(f"{name} could not be switched {words(on)}.")
+    return {"message": f"{name} is now {words(on)}.", "undo": {"on": before}}
+
+
+def wifi_power(on):
+    on = on == "true"
+    return switch("Wi-Fi", wifi_on(), on, "nmcli", "radio", "wifi", words(on))
+
+
+def bluetooth_power(on):
+    on = on == "true"
+    return switch("Bluetooth", bluetooth_on(), on,
+                  "busctl", "set-property", "org.bluez", ADAPTER, "org.bluez.Adapter1", "Powered", "b", str(on).lower())
+
+
+# ---- Waiting for D-Bus
+
+def glib():
+    from gi.repository import GLib
+    return GLib
+
+
+def wait(start, seconds):
+    """Runs `start(done)` and waits for it to call done(value). Returns None if it takes too long."""
+    GLib = glib()
+    loop, out = GLib.MainLoop(), []
+
+    def done(value):
+        out.append(value)
+        loop.quit()
+
+    timer = GLib.timeout_add(int(seconds * 1000), lambda: (loop.quit(), True)[1])
+    start(done)
+    if not out:
+        loop.run()
+    GLib.source_remove(timer)
+    return out[0] if out else None
+
+
+def attempt(begin, finish, seconds):
+    """An asynchronous library call as (result, error)."""
+    def reply(source, result, done):
+        try:
+            done((getattr(source, finish)(result), None))
+        except glib().Error as e:
+            done((None, e))
+    return wait(lambda done: begin(lambda s, r, *_: reply(s, r, done)), seconds) or (None, "timed out")
+
+
+# ---- Wi-Fi networks
+
+class Wifi:
+    def __init__(self):
+        import gi
+        gi.require_version("NM", "1.0")
+        from gi.repository import NM
+        self.NM = NM
+        self.client = NM.Client.new(None)
+        self.device = next((d for d in self.client.get_devices() if d.get_device_type() == NM.DeviceType.WIFI), None)
+        if self.device is None:
+            fail("No Wi-Fi adapter was found.")
+        if not self.client.wireless_get_enabled():
+            fail("Wi-Fi is off.")
+
+    def points(self):
+        """The strongest access point of each named network."""
+        best = {}
+        for ap in self.device.get_access_points():
+            name = self.NM.utils_ssid_to_utf8(ap.get_ssid().get_data()) if ap.get_ssid() else ""
+            if name and (name not in best or ap.get_strength() > best[name].get_strength()):
+                best[name] = ap
+        return best
+
+    def scan(self, until=None, seconds=8):
+        before = self.device.get_last_scan()
+        # Refused if one is running or ran moments ago. Any list there is, is then fresh.
+        _, error = attempt(lambda cb: self.device.request_scan_async(None, cb), "request_scan_finish", 5)
+        end = time.monotonic() + (0 if error and until is None and self.points() else seconds)
+        while time.monotonic() < end and self.device.get_last_scan() == before and until not in self.points():
+            wait(lambda done: None, 0.2)
+
+    def saved(self, ap):
+        # One at a time: filter_connections() crashes when called from Python.
+        return [c for c in self.client.get_connections() if self.device.connection_valid(c) and ap.connection_valid(c)]
+
+    def security(self, ap):
+        """Returns NetworkManager's key type, "" if open, or None if Taurus OS cannot join it."""
+        S = getattr(self.NM, "80211ApSecurityFlags")
+        flags = ap.get_wpa_flags() | ap.get_rsn_flags()
+        if flags & S.KEY_MGMT_PSK:
+            return "wpa-psk"
+        if flags & S.KEY_MGMT_SAE:
+            return "sae"
+        if flags & S.KEY_MGMT_OWE:
+            return "owe"
+        private = ap.get_flags() & getattr(self.NM, "80211ApFlags").PRIVACY
+        return None if flags or private else ""
+
+    def current(self):
+        ap, active = self.device.get_active_access_point(), self.device.get_active_connection()
+        if ap and ap.get_ssid() and active and active.get_state() == self.NM.ActiveConnectionState.ACTIVATED:
+            return self.NM.utils_ssid_to_utf8(ap.get_ssid().get_data())
+        return None
+
+    def list(self):
+        self.scan()
+        current = self.current()
+        found = []
+        for name, ap in self.points().items():
+            kind = self.security(ap)
+            found.append({"name": name, "signal": ap.get_strength(), "locked": kind not in ("", "owe"),
+                          "supported": kind is not None, "saved": bool(self.saved(ap)), "connected": name == current})
+        found.sort(key=lambda n: (not n["connected"], not n["saved"], -n["signal"]))
+        return {"networks": found[:40]}
+
+    def connect(self, name, password):
+        NM = self.NM
+        if name not in self.points():
+            self.scan(until=name)
+        ap = self.points().get(name)
+        if ap is None:
+            fail(f"'{name}' is not in range.")
+        kind, saved = self.security(ap), self.saved(ap)
+        if kind is None and not saved:
+            fail(f"'{name}' uses a kind of security Taurus OS cannot set up yet.")
+        needs = kind in ("wpa-psk", "sae")
+        if needs and password and len(password) < SECURE and kind == "wpa-psk":
+            fail(f"Wi-Fi passwords have at least {SECURE} characters.")
+        if needs and not password and not saved:
+            fail(f"'{name}' needs a password.")
+        added = None
+        if saved:
+            profile = saved[0]
+            if password and profile.get_setting_wireless_security():
+                profile.get_setting_wireless_security().props.psk = password
+                attempt(lambda cb: profile.commit_changes_async(True, None, cb), "commit_changes_finish", 10)
+            active, error = attempt(lambda cb: self.client.activate_connection_async(
+                profile, self.device, ap.get_path(), None, cb), "activate_connection_finish", 10)
+        else:
+            new = NM.SimpleConnection.new()
+            if kind:
+                lock = NM.SettingWirelessSecurity.new()
+                lock.props.key_mgmt = kind
+                if needs:
+                    lock.props.psk = password
+                new.add_setting(lock)
+            active, error = attempt(lambda cb: self.client.add_and_activate_connection_async(
+                new, self.device, ap.get_path(), None, cb), "add_and_activate_connection_finish", 10)
+            added = active and active.get_connection()
+        if active is None:
+            print(error, file=sys.stderr)
+            fail(f"'{name}' could not be joined.")
+        reasons = []
+        watch = self.device.connect("state-changed", lambda _d, _new, _old, why: reasons.append(why))
+        end = time.monotonic() + 40
+        while time.monotonic() < end and active.get_state() in (NM.ActiveConnectionState.ACTIVATING, NM.ActiveConnectionState.UNKNOWN):
+            wait(lambda done: None, 0.2)
+        self.device.handler_disconnect(watch)   # disconnect() would drop the network.
+        if active.get_state() == NM.ActiveConnectionState.ACTIVATED:
+            return {"message": f"Connected to {name}.", "undo": {"network": name}}
+        if added:
+            attempt(lambda cb: added.delete_async(None, cb), "delete_finish", 5)
+        R = NM.DeviceStateReason
+        if needs and {int(R.NO_SECRETS), int(R.SUPPLICANT_DISCONNECT), int(R.SUPPLICANT_TIMEOUT)} & set(map(int, reasons)):
+            fail(f"'{name}' did not accept the password.")
+        if int(R.IP_CONFIG_UNAVAILABLE) in map(int, reasons):
+            fail(f"'{name}' did not give this device an address.")
+        fail(f"'{name}' could not be joined.")
+
+    def disconnect(self, name):
+        if self.current() != name:
+            return {"message": f"{name} was not connected."}
+        _, error = attempt(lambda cb: self.device.disconnect_async(None, cb), "disconnect_finish", 15)
+        if error:
+            fail(f"'{name}' could not be disconnected.")
+        return {"message": f"Disconnected from {name}.", "undo": {"network": name, "password": ""}}
+
+    def forget(self, name):
+        found = [c for c in self.client.get_connections() if (w := c.get_setting_wireless()) and w.get_ssid()
+                 and self.NM.utils_ssid_to_utf8(w.get_ssid().get_data()) == name]
+        if not found:
+            fail(f"'{name}' is not saved.")
+        for c in found:
+            _, error = attempt(lambda cb, c=c: c.delete_async(None, cb), "delete_finish", 10)
+            if error:
+                fail(f"'{name}' could not be forgotten.")
+        return {"message": f"Forgot {name}."}
+
+
+# ---- Bluetooth devices
+
+AGENT = """<node><interface name="org.bluez.Agent1"><method name="Release"/>
+<method name="RequestPinCode"><arg type="o" direction="in"/><arg type="s" direction="out"/></method>
+<method name="RequestAuthorization"><arg type="o" direction="in"/></method>
+<method name="AuthorizeService"><arg type="o" direction="in"/><arg type="s" direction="in"/></method>
+<method name="Cancel"/></interface></node>"""
+KINDS = {"audio": "Sound", "input-keyboard": "Keyboard", "input-mouse": "Mouse", "input-gaming": "Controller",
+         "phone": "Phone", "computer": "Computer", "video": "Display"}
+
+
+class Bluetooth:
+    def __init__(self):
+        if not bluetooth_present():
+            fail("No Bluetooth adapter was found.")
+        from gi.repository import Gio
+        self.Gio, self.GLib = Gio, glib()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        adapter = self.objects().get(ADAPTER)
+        if adapter is None:
+            fail("No Bluetooth adapter was found.")
+        if not adapter["org.bluez.Adapter1"]["Powered"]:
+            fail("Bluetooth is off.")
+
+    def call(self, path, interface, method, args=None, seconds=10):
+        """Returns (reply, error name)."""
+        out, error = attempt(lambda cb: self.bus.call(
+            "org.bluez", path, interface, method, args, None, self.Gio.DBusCallFlags.NONE, int(seconds * 1000), None, cb),
+            "call_finish", seconds + 1)
+        if error:
+            print(error, file=sys.stderr)
+            return None, (self.Gio.DBusError.get_remote_error(error) or "") + " " + getattr(error, "message", "") if error != "timed out" else error
+        return out.unpack(), None
+
+    def objects(self):
+        out, _ = self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+        return out[0] if out else {}
+
+    def devices(self):
+        return {p: o["org.bluez.Device1"] for p, o in self.objects().items() if "org.bluez.Device1" in o}
+
+    def path(self, address):
+        return next((p for p, d in self.devices().items() if d["Address"] == address), None)
+
+    def look(self, seconds, address=None):
+        self.call(ADAPTER, "org.bluez.Adapter1", "StartDiscovery")
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not (address and self.path(address)):
+            wait(lambda done: None, 1)
+
+    def list(self):
+        self.look(8)
+        found = []
+        for d in self.devices().values():
+            # Things that do not say their name are rarely something a person wants to connect.
+            if not d.get("Name") and not d["Paired"]:
+                continue
+            icon = d.get("Icon", "")
+            found.append({"address": d["Address"], "name": d.get("Alias") or d["Address"],
+                          "kind": next((v for k, v in KINDS.items() if icon.startswith(k)), ""),
+                          "paired": d["Paired"], "connected": d["Connected"], "signal": d.get("RSSI", -200)})
+        self.call(ADAPTER, "org.bluez.Adapter1", "StopDiscovery")
+        found.sort(key=lambda d: (not d["connected"], not d["paired"], -d["signal"]))
+        return {"devices": found[:40]}
+
+    def register_agent(self):
+        """Answers BlueZ's questions while pairing. The person already chose this device."""
+        def answer(_bus, _sender, _path, _iface, method, _args, call):
+            call.return_value(self.GLib.Variant("(s)", ("0000",)) if method == "RequestPinCode" else None)
+        info = self.Gio.DBusNodeInfo.new_for_xml(AGENT).interfaces[0]
+        self.bus.register_object("/taurus/agent", info, answer, None, None)
+        self.call("/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
+                  self.GLib.Variant("(os)", ("/taurus/agent", "NoInputNoOutput")))
+
+    def connect(self, address):
+        path = self.path(address)
+        if path is None:
+            self.look(10, address)
+            path = self.path(address)
+        if path is None:
+            fail("That device is not in range.")
+        device = self.devices()[path]
+        name = device.get("Alias") or address
+        paired_now = False
+        if not device["Paired"]:
+            self.register_agent()
+            _, error = self.call(path, "org.bluez.Device1", "Pair", None, 30)
+            if error and "AlreadyExists" not in error:
+                fail(f"{name} did not pair. Make sure it is in pairing mode.")
+            paired_now = True
+            self.call(path, "org.freedesktop.DBus.Properties", "Set",
+                      self.GLib.Variant("(ssv)", ("org.bluez.Device1", "Trusted", self.GLib.Variant("b", True))))
+        _, error = self.call(path, "org.bluez.Device1", "Connect", None, 20)
+        if error and "AlreadyConnected" not in error:
+            if "profile-unavailable" in error or "NotAvailable" in error:
+                fail(f"{name} is paired, but Taurus OS does not support this kind of device yet.")
+            fail(f"{name} {'paired but ' if paired_now else ''}did not connect. Make sure it is on and nearby.")
+        return {"message": f"Connected to {name}.", "undo": {"address": address}}
+
+    def disconnect(self, address):
+        path = self.path(address)
+        if path is None:
+            fail("That device is not known.")
+        name = self.devices()[path].get("Alias") or address
+        _, error = self.call(path, "org.bluez.Device1", "Disconnect")
+        if error:
+            fail(f"{name} could not be disconnected.")
+        return {"message": f"Disconnected from {name}.", "undo": {"address": address}}
+
+    def forget(self, address):
+        path = self.path(address)
+        if path is None:
+            fail("That device is not known.")
+        name = self.devices()[path].get("Alias") or address
+        _, error = self.call(ADAPTER, "org.bluez.Adapter1", "RemoveDevice", self.GLib.Variant("(o)", (path,)))
+        if error:
+            fail(f"{name} could not be forgotten.")
+        return {"message": f"Forgot {name}."}
+
+
+def main(what, *args):
+    simple = {"status": status, "wifi-power": wifi_power, "bluetooth-power": bluetooth_power}
+    if what in simple:
+        return simple[what](*args)
+    kind, _, verb = what.partition("-")
+    if what == "wifi-connect":
+        args = (*args, json.load(sys.stdin)["password"])
+    return getattr({"wifi": Wifi, "bluetooth": Bluetooth}[kind](), verb)(*args)
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(*sys.argv[1:])))

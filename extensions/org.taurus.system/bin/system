@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""System actions. Prints one JSON object; {"error": ...} explains a failure to the user."""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(os.environ.get("TAURUS_SYSROOT", "/"))
+
+
+def fail(why):
+    print(json.dumps({"error": why}))
+    sys.exit(1)
+
+
+def read(path):
+    try:
+        return (ROOT / path).read_text()
+    except OSError:
+        return ""
+
+
+def run(*command):
+    return subprocess.run(command, capture_output=True, text=True, timeout=15)
+
+
+def status():
+    memory = {k: int(v.split()[0]) for k, v in (l.split(":", 1) for l in read("proc/meminfo").splitlines() if ":" in l) if v.split()}
+    temperature = read("sys/class/thermal/thermal_zone0/temp").strip()
+    load, uptime = read("proc/loadavg").split(), read("proc/uptime").split()
+    total, available = memory.get("MemTotal"), memory.get("MemAvailable")
+    return {
+        "temperature_celsius": round(int(temperature) / 1000, 1) if temperature else "unknown",
+        "processor_load_percent": min(100, round(100 * float(load[0]) / (os.cpu_count() or 1))) if load else "unknown",
+        "memory_used_percent": round(100 * (total - available) / total) if total and available else "unknown",
+        "memory_total_gb": round(total / 1048576, 1) if total else "unknown",
+        "storage_free_gb": round(shutil.disk_usage("/").free / 1e9, 1),
+        "uptime_hours": round(float(uptime[0]) / 3600, 1) if uptime else "unknown",
+    }
+
+
+def problems():
+    r = run("systemctl", "--failed", "--output=json", "--no-pager")
+    if r.returncode:
+        fail("The list of services could not be read.")
+    return {"failed_services": [{"name": u["unit"], "about": u["description"]} for u in json.loads(r.stdout or "[]")]}
+
+
+def timezone(zone):
+    zones = pathlib.Path("/usr/share/zoneinfo")
+    target = (zones / zone).resolve()
+    if not target.is_relative_to(zones) or not target.is_file() or target.read_bytes()[:4] != b"TZif":
+        fail(f"'{zone}' is not a time zone. Use a name such as Asia/Kolkata.")
+    before = run("timedatectl", "show", "--property=Timezone", "--value").stdout.strip()
+    if run("timedatectl", "set-timezone", zone).returncode:
+        fail("The time zone could not be changed.")
+    return {"message": f"The time zone is now {zone}.", "undo": {"zone": before}}
+
+
+def region():
+    """Countries and their zones, from the system's own time zone tables: nothing is looked up online."""
+    tables = pathlib.Path("/usr/share/zoneinfo")
+    rows = lambda name: (l.split("\t") for l in (tables / name).read_text().splitlines() if l and l[0] != "#")
+    zones = {}
+    for code, _, zone, *_ in rows("zone.tab"):
+        zones.setdefault(code, []).append(zone)
+    chosen = re.search(r"cfg80211\.ieee80211_regdom=([A-Z]{2})\b", read("boot/firmware/cmdline.txt"))
+    return {
+        "country": chosen[1] if chosen else None,
+        "zone": run("timedatectl", "show", "--property=Timezone", "--value").stdout.strip(),
+        "countries": sorted(({"code": c, "name": n, "zones": zones[c]} for c, n in rows("iso3166.tab") if c in zones),
+                            key=lambda c: c["name"]),
+    }
+
+
+def set_region(country, zone):
+    before = region()
+    if country not in (c["code"] for c in before["countries"]):
+        fail(f"'{country}' is not a known country.")
+    result = timezone(zone)
+    result["undo"] = {"country": before["country"] or country, "zone": before["zone"]}
+    if country != before["country"]:
+        # Needs more permission than this program has, so a dedicated system unit does it.
+        if run("systemctl", "start", f"taurus-country@{country}.service").returncode:
+            result["message"] += " The Wi-Fi country was not set; is there a Wi-Fi adapter?"
+    return result
+
+
+def power(verb, message):
+    if run("systemctl", "--no-block", verb).returncode:
+        fail("The system refused the request.")
+    return {"message": message}
+
+
+actions = {
+    "status": status, "problems": problems, "timezone": timezone,
+    "region": region, "set-region": set_region,
+    "restart": lambda: power("reboot", "Restarting."),
+    "shutdown": lambda: power("poweroff", "Shutting down."),
+}
+print(json.dumps(actions[sys.argv[1]](*sys.argv[2:])))

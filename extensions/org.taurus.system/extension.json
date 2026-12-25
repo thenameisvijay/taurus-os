@@ -1,0 +1,111 @@
+{
+  "api": "taurus.extension/v1",
+  "id": "org.taurus.system",
+  "name": "System",
+  "version": "0.2.0",
+  "description": "Device status, region, time zone and power.",
+  "capabilities": [
+    {
+      "name": "system.status",
+      "title": "Device status",
+      "description": "Get this device's current temperature, processor load, memory use, free storage and uptime.",
+      "risk": "read",
+      "exec": [
+        "bin/system",
+        "status"
+      ]
+    },
+    {
+      "name": "system.problems",
+      "title": "Failed services",
+      "description": "List system services that have failed.",
+      "risk": "read",
+      "exec": [
+        "bin/system",
+        "problems"
+      ]
+    },
+    {
+      "name": "system.restart",
+      "title": "Restart the device now",
+      "description": "Restart (reboot) this computer when the user asks for it.",
+      "risk": "irreversible",
+      "runs_as": "system",
+      "exec": [
+        "bin/system",
+        "restart"
+      ]
+    },
+    {
+      "name": "system.shutdown",
+      "title": "Shut down the device now",
+      "description": "Shut down (power off) this computer when the user asks for it.",
+      "risk": "irreversible",
+      "runs_as": "system",
+      "exec": [
+        "bin/system",
+        "shutdown"
+      ]
+    },
+    {
+      "name": "system.set-timezone",
+      "title": "Change the time zone",
+      "description": "Change the time zone. Only when the user names a place or time zone.",
+      "risk": "change",
+      "runs_as": "system",
+      "undo": "system.set-timezone",
+      "args": {
+        "zone": {
+          "type": "string",
+          "max_length": 64,
+          "description": "IANA name, such as Asia/Kolkata or Europe/London"
+        }
+      },
+      "exec": [
+        "bin/system",
+        "timezone",
+        "{zone}"
+      ],
+      "timeout_ms": 20000
+    },
+    {
+      "name": "region.status",
+      "title": "Country and time zone",
+      "description": "The chosen country and time zone, and those available.",
+      "risk": "read",
+      "ai": false,
+      "exec": [
+        "bin/system",
+        "region"
+      ]
+    },
+    {
+      "name": "region.set",
+      "title": "Set the country and time zone",
+      "description": "Set the time zone, and the country whose Wi-Fi rules apply.",
+      "risk": "change",
+      "runs_as": "system",
+      "ai": false,
+      "undo": "region.set",
+      "args": {
+        "country": {
+          "type": "string",
+          "max_length": 2,
+          "description": "Two-letter country code"
+        },
+        "zone": {
+          "type": "string",
+          "max_length": 64,
+          "description": "IANA time zone name"
+        }
+      },
+      "exec": [
+        "bin/system",
+        "set-region",
+        "{country}",
+        "{zone}"
+      ],
+      "timeout_ms": 40000
+    }
+  ]
+}

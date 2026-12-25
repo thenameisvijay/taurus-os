@@ -1,0 +1,10 @@
+#!/bin/sh
+# Prints JSON. Unknown values are null, never zero.
+root="${TAURUS_SYSROOT:-/}"
+if [ -r "$root/taurus-sim/df" ]; then table=$(cat "$root/taurus-sim/df"); else table=$(df -Pk /); fi
+total=$(printf '%s\n' "$table" | awk 'NR==2 {print $2}')
+free=$(printf '%s\n' "$table" | awk 'NR==2 {print $4}')
+stat="$root/sys/block/mmcblk0/stat"
+# Column 7 counts 512-byte sectors written since boot.
+if [ -r "$stat" ]; then written=$(awk '{printf "%d", $7 / 2}' "$stat"); else written=null; fi
+printf '{"total_kb":%s,"free_kb":%s,"written_since_boot_kb":%s}\n' "${total:-null}" "${free:-null}" "$written"

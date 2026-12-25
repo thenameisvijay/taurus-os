@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Run AIOS on a development machine with made-up Raspberry Pi readings.
+"""Run Taurus OS on a development machine with made-up Raspberry Pi readings.
 
 Usage: python3 dev/simulate.py [your-extensions-dir]   then open http://127.0.0.1:7070
 """
-import json, math, os, pathlib, random, subprocess, sys, tempfile, time
+import json, math, os, pathlib, random, shutil, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-core = ROOT / "core/aiosd"
+core = ROOT / "core/taurusd"
 subprocess.run(["cargo", "build", "--manifest-path", str(core / "Cargo.toml")], check=True)
 
-with tempfile.TemporaryDirectory(prefix="aios-sim-") as tmp:
+with tempfile.TemporaryDirectory(prefix="taurus-sim-") as tmp:
     sim = pathlib.Path(tmp)
 
     def put(rel, text):
@@ -33,13 +33,27 @@ with tempfile.TemporaryDirectory(prefix="aios-sim-") as tmp:
     put("proc/pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
     put("proc/device-tree/model", "Raspberry Pi 5 Model B\0")
     put("proc/sys/kernel/osrelease", "6.18-simulated\n")
-    put("aios-sim/df", "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mmcblk0p2 61000000 5200000 53000000 9% /\n")
+    put("taurus-sim/df", "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mmcblk0p2 61000000 5200000 53000000 9% /\n")
     step(0)
-    put("aios.json", json.dumps({"ui_dir": str(ROOT / "shell/ui"), "extension_dirs": [str(ROOT / "extensions"), *sys.argv[1:]]}))
-    p = subprocess.Popen([str(core / "target/debug/aiosd"), str(sim / "aios.json")], env={**os.environ, "AIOS_SYSROOT": tmp})
+    # Actions that need the real device use a pretend one. Reading the machine itself stays real.
+    shutil.copytree(ROOT / "extensions", sim / "extensions")
+    for ext in ("org.taurus.system", "org.taurus.wireless"):
+        path = sim / "extensions" / ext / "extension.json"
+        m = json.loads(path.read_text())
+        for c in m["capabilities"]:
+            if c.get("runs_as") == "system" or c["name"] in ("network.status", "region.status"):
+                c.pop("runs_as", None)
+                c["exec"] = [str(ROOT / "dev/pretend-device"), c["name"], *[a for a in c["exec"] if a.startswith("{")]]
+        path.write_text(json.dumps(m))
+    (sim / "etc").mkdir(exist_ok=True)
+    (sim / "etc/localtime").symlink_to("/usr/share/zoneinfo/Europe/London")
+    put("taurus.json", json.dumps({"ui_dir": str(ROOT / "shell/ui"), "state_dir": tmp, "ai_socket": str(sim / "ai.sock"), "extension_dirs": [str(sim / "extensions"), *sys.argv[1:]]}))
+    ai = subprocess.Popen([sys.executable, str(ROOT / "dev/pretend-ai"), str(sim / "ai.sock")])
+    p = subprocess.Popen([str(core / "target/debug/taurusd"), str(sim / "taurus.json")], env={**os.environ, "TAURUS_SYSROOT": tmp})
     try:
         t = 0
         while p.poll() is None:
             t += 1; step(t); time.sleep(1)
     finally:
         p.terminate()
+        ai.terminate()

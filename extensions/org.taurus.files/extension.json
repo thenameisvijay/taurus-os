@@ -1,0 +1,41 @@
+{
+  "api": "taurus.extension/v1",
+  "id": "org.taurus.files",
+  "name": "Files",
+  "version": "0.1.0",
+  "description": "Looks through your home folder and moves things to the trash. Never deletes for good.",
+  "capabilities": [
+    {
+      "name": "files.list",
+      "title": "Folder contents",
+      "description": "List what is in one of the user's folders, with sizes and dates.",
+      "risk": "read",
+      "runs_as": "user",
+      "args": { "folder": { "type": "string", "max_length": 400, "description": "Folder inside the user's home, such as Downloads. Use . for the home folder itself" } },
+      "exec": ["bin/files", "list", "{folder}"]
+    },
+    {
+      "name": "files.trash",
+      "title": "Move to the trash",
+      "description": "Delete one file or folder of the user's by moving it to the trash.",
+      "risk": "change",
+      "runs_as": "user",
+      "undo": "files.restore",
+      "args": { "path": { "type": "string", "max_length": 400, "description": "Path inside the user's home, such as Downloads/old.zip" } },
+      "exec": ["bin/files", "trash", "{path}"],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "files.restore",
+      "title": "Restore from the trash",
+      "description": "Put something back from the trash.",
+      "risk": "change",
+      "runs_as": "user",
+      "undo": "files.trash",
+      "ai": false,
+      "args": { "item": { "type": "string", "max_length": 255 } },
+      "exec": ["bin/files", "restore", "{item}"],
+      "timeout_ms": 30000
+    }
+  ]
+}

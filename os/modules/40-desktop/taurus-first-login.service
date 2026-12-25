@@ -1,0 +1,12 @@
+[Unit]
+Description=Enable the Taurus OS desktop once a user account exists
+After=userconfig.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/taurus/enable-login
+ExecStartPost=/usr/bin/systemctl disable taurus-first-login.service
+ExecStartPost=/usr/bin/systemctl --no-block restart greetd.service
+
+[Install]
+WantedBy=multi-user.target

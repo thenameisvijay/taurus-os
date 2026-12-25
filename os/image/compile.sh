@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles the native parts of AIOS for one architecture. Runs in a Debian 13 container
+# Compiles the native parts of Taurus OS for one architecture. Runs in a Debian 13 container
 # of the build machine's own type, cross-compiling, which is far faster than emulation.
 #   compile.sh arm64|amd64 output-directory
 set -euo pipefail
@@ -27,7 +27,7 @@ if [ ! -d "$src" ]; then
   echo "$ENGINE_SHA256  /work/engine.tar.gz" | sha256sum -c
   mkdir "$src.new"; tar -xzf /work/engine.tar.gz -C "$src.new" --strip-components=1; mv "$src.new" "$src"
 fi
-# One self-contained program: no web page, no downloader, no TLS. AIOS does those.
+# One self-contained program: no web page, no downloader, no TLS. Taurus OS does those.
 cmake -S "$src" -B "/work/engine-$arch" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="${triple%%-*}" \
   -DCMAKE_C_COMPILER="$triple-gcc" -DCMAKE_CXX_COMPILER="$triple-g++" \
@@ -42,6 +42,6 @@ install -m 644 "$src/LICENSE" "$out/llama-server.LICENSE"
 echo "==> core service ($arch)"
 export "CARGO_TARGET_$(echo "$rust" | tr 'a-z-' 'A-Z_')_LINKER=$triple-gcc"
 CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target cargo build --release --locked --target "$rust" \
-  --manifest-path /src/core/aiosd/Cargo.toml
-install -m 755 "/work/target/$rust/release/aiosd" "$out/aiosd"
+  --manifest-path /src/core/taurusd/Cargo.toml
+install -m 755 "/work/target/$rust/release/taurusd" "$out/taurusd"
 ls -l "$out"

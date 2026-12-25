@@ -1,10 +1,10 @@
 'use strict';
 // Chat and Models. The conversation lives only in this page: it is never written to the card.
 
-const ai = { status: null, history: [], abort: null, view: 'home' };
+const ai = { status: null, history: [], abort: null, view: 'chat' };
 
 async function aiPost(path, body) {
-  const r = await fetch(`/v1/ai/${path}`, { method: 'POST', headers: { 'X-AIOS-Client': 'desktop' }, body: JSON.stringify(body ?? {}) });
+  const r = await fetch(`/v1/ai/${path}`, { method: 'POST', headers: { 'X-Taurus-Client': 'desktop' }, body: JSON.stringify(body ?? {}) });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error.message);
   return data;
@@ -83,11 +83,11 @@ function modelRow(m) {
   }
   const { note, bad } = describe(m);
   const state = row.el.querySelector('.state');
-  state.textContent = note;
+  put(state, note);
   state.classList.toggle('bad', Boolean(bad));
   const bar = row.el.querySelector('progress');
-  bar.hidden = m.state !== 'downloading';
-  if (m.total) bar.value = m.received / m.total;
+  flag(bar, 'hidden', m.state !== 'downloading');
+  if (m.total && !bar.hidden) bar.value = m.received / m.total;
   const wanted = actions(m);
   const key = JSON.stringify(wanted);
   if (key !== row.key) {
@@ -114,19 +114,19 @@ function modelRow(m) {
 function renderModels() {
   const s = ai.status;
   if (!s) {
-    $('engine').textContent = 'The AI service is not responding.';
+    put($('engine'), 'The AI service is not responding.');
     $('list').replaceChildren();
     rows.clear();
-    $('space').textContent = '';
+    put($('space'), '');
     return;
   }
   const { state, model } = s.engine;
-  $('engine').textContent = state === 'ready' ? `${modelName(model)} is running on this device.`
-    : state === 'loading' ? `${modelName(model)} is starting.` : 'No model is running.';
+  put($('engine'), state === 'ready' ? `${modelName(model)} is running on this device.`
+    : state === 'loading' ? `${modelName(model)} is starting.` : 'No model is running.');
   const wanted = s.models.map(modelRow);
   const list = $('list');
   if (wanted.length !== list.children.length || wanted.some((el, i) => list.children[i] !== el)) list.replaceChildren(...wanted);
-  $('space').textContent = `${gigabytes(s.disk_free)} free on the SD card.`;
+  put($('space'), `${gigabytes(s.disk_free)} free on the SD card.`);
 }
 
 // ---- Chat
@@ -143,39 +143,85 @@ function bubble(role, text) {
 function renderChatState() {
   const state = ai.status?.engine.state;
   const ready = state === 'ready';
-  $('nomodel').hidden = ready || state === 'loading' || ai.history.length > 0;
-  $('text').placeholder = ready ? `Ask ${modelName(ai.status.engine.model)}` : state === 'loading' ? 'The model is starting' : 'No model is running';
-  $('send').textContent = ai.abort ? 'Stop' : 'Send';
-  $('send').disabled = !ai.abort && !ready;
+  flag($('welcome'), 'hidden', $('log').childElementCount > 0);
+  flag($('clear'), 'hidden', !$('welcome').hidden);
+  $('chat').classList.toggle('begun', $('welcome').hidden);
+  if (!ai.abort) core.set(!ai.status ? 'trouble' : ready ? 'ready' : state === 'loading' ? 'loading' : 'off');
+  showIdeas(ready);
+  flag($('nomodel'), 'hidden', ready || state === 'loading' || ai.history.length > 0);
+  const hint = ready ? `Ask ${modelName(ai.status.engine.model)}` : state === 'loading' ? 'The model is starting' : 'No model is running';
+  attr($('text'), 'placeholder', hint);
+  put($('send'), ai.abort ? 'Stop' : 'Send');
+  flag($('send'), 'disabled', !ai.abort && !ready);
 }
 
-async function ask(question) {
-  const history = ai.history;   // New chat replaces this list, which marks this reply as unwanted.
-  bubble('user', question);
-  const messages = [...ai.history, { role: 'user', content: question }];
-  const el = bubble('assistant waiting', 'Thinking');
-  ai.abort = new AbortController();
-  renderChatState();
-  let answer = '';
-  let end = null;
-  let failure = null;
+// Something to press for a first conversation. The first set needs a model that can act.
+const ideas = {
+  true: ['How hot is the Pi right now?', "What's in my Downloads folder?", 'Am I connected to the internet?'],
+  false: ['Explain black holes in simple words', 'Give me three dinner ideas', 'Write a haiku about rain'],
+};
+function showIdeas(ready) {
+  const box = $('ideas');
+  flag(box, 'hidden', !ready || $('welcome').hidden);
+  const kind = String(Boolean(ai.status?.engine.actions));
+  if (box.hidden || box.dataset.kind === kind) return;
+  box.dataset.kind = kind;
+  box.replaceChildren(...ideas[kind].map((idea) => {
+    const b = document.createElement('button');
+    b.className = 'plain';
+    b.textContent = idea;
+    b.onclick = () => ask(idea);
+    return b;
+  }));
+}
+
+async function availableActions() {
+  if (!ai.status?.engine.actions) return [];
+  const { extensions } = await get('/v1/extensions');
+  return extensions.flatMap((e) => e.capabilities).filter((c) => c.ai)
+    .map(({ name, description, args }) => ({ name, description, args }));
+}
+
+// `record` is the result the model sees. It stays true if the change is undone later.
+function showOutcome(result, record) {
+  const el = bubble('outcome', '');
+  const text = document.createElement('span');
+  text.textContent = result.state === 'cancelled' ? 'Cancelled. Nothing was changed.' : result.message ?? 'Done.';
+  el.append(text);
+  if (result.can_undo) {
+    el.append(undoButton(result.id, (undone) => {
+      el.lastChild.remove();
+      if (undone.state === 'done') record.content = JSON.stringify({ state: 'undone by the user', message: undone.message });
+      showOutcome(undone, record);
+    }));
+  }
+}
+
+// Streams one reply. Returns its text, any suggested action, and how it ended.
+async function stream(messages, actions) {
+  const el = bubble('assistant waiting', messages.at(-1).role === 'tool' ? 'Reading the result' : 'Thinking');
+  core.set('thinking');
+  const out = { text: '', action: null, end: null, failure: null };
   const take = (line) => {
     if (!line) return;
     const event = JSON.parse(line);
-    if (event.error) failure = event.error.message;
-    if (event.done) end = event;
+    if (event.error) out.failure = event.error.message;
+    if (event.done) out.end = event;
+    if (event.action) out.action = event.action;
     if (event.text) {
+      core.set('answering');
+      core.pulse(0.25);
       const box = $('chat').parentElement;
       const following = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-      answer += event.text;
+      out.text += event.text;
       el.className = 'message assistant';
-      el.textContent = answer;
+      el.textContent = out.text;
       if (following) box.scrollTop = 1e9;
     }
   };
   try {
     const r = await fetch('/v1/ai/chat', {
-      method: 'POST', headers: { 'X-AIOS-Client': 'desktop' }, body: JSON.stringify({ messages }), signal: ai.abort.signal,
+      method: 'POST', headers: { 'X-Taurus-Client': 'desktop' }, body: JSON.stringify({ messages, actions }), signal: ai.abort.signal,
     });
     if (!r.ok) throw new Error((await r.json()).error.message);
     const reader = r.body.getReader();
@@ -188,20 +234,65 @@ async function ask(question) {
       rest = lines.pop();
       lines.forEach(take);
     }
-    if (!end && !failure) failure = 'The reply stopped early.';
+    if (!out.end && !out.failure) out.failure = 'The reply stopped early.';
   } catch (e) {
-    failure = e.name === 'AbortError' ? 'Stopped.' : e.message;
+    out.failure = e.name === 'AbortError' ? 'Stopped.' : e.message;
+  }
+  if (!out.text.trim()) el.remove();
+  return out;
+}
+
+const MAX_LOOKUPS = 3;
+
+async function ask(question) {
+  const history = ai.history;   // New chat replaces this list, which marks this reply as unwanted.
+  const unwanted = () => ai.history !== history;
+  bubble('user', question);
+  ai.abort = new AbortController();
+  renderChatState();
+  const turn = [{ role: 'user', content: question }];
+  let reply;
+  try {
+    const actions = await availableActions();
+    for (let step = 0; ; step += 1) {
+      // After a few lookups the model has to answer with what it knows.
+      reply = await stream([...history, ...turn], step < MAX_LOOKUPS ? actions : []);
+      if (unwanted() || reply.failure || !reply.action) break;
+      const { name, args } = reply.action;
+      let result;
+      try {
+        result = await perform(name, args, 'ai', 'The AI');
+      } catch (e) {
+        result = { state: 'failed', message: e.message };
+      }
+      if (unwanted()) break;
+      if (result.result === undefined && result.state !== 'failed') {
+        // Taurus OS reports a change itself, so the model cannot misreport it. The model gets the
+        // same facts as a function result: prose here would teach it to imitate such reports.
+        const record = { role: 'tool', content: JSON.stringify({ state: result.state, message: result.message ?? 'Nothing was changed.' }) };
+        turn.push({ role: 'assistant', content: reply.text, action: { name, args } }, record);
+        showOutcome(result, record);
+        reply = { settled: true };
+        break;
+      }
+      turn.push({ role: 'assistant', content: reply.text, action: { name, args } },
+        { role: 'tool', content: JSON.stringify(result.result ?? { error: result.message }) });
+      if (result.state === 'done') bubble('note', `Checked: ${result.title}`);
+      else if (result.id) showOutcome(result);
+    }
+  } catch (e) {
+    reply = { text: '', failure: e.message };
   }
   ai.abort = null;
-  if (ai.history !== history) {
+  if (unwanted()) {
     renderChatState();
     return;
   }
-  // Keep a turn only if it has both sides, so the model always sees a proper exchange.
-  if (answer) ai.history.push({ role: 'user', content: question }, { role: 'assistant', content: answer });
-  else el.remove();
-  if (failure || end?.cut_short) bubble('note', failure ?? 'The reply reached its length limit. Ask the model to continue.');
-  else if (end?.tokens_per_second) bubble('note', `${end.tokens_per_second.toFixed(1)} tokens per second`);
+  // Keep a turn only if it was answered, so the model always sees a proper exchange.
+  if (reply.settled) ai.history.push(...turn);
+  else if (reply.text.trim()) ai.history.push(...turn, { role: 'assistant', content: reply.text });
+  if (reply.failure || reply.end?.cut_short) bubble('note', reply.failure ?? 'The reply reached its length limit. Ask the model to continue.');
+  else if (reply.end?.tokens_per_second) bubble('note', `${reply.end.tokens_per_second.toFixed(1)} tokens per second`);
   await refreshAi();
 }
 
@@ -221,6 +312,7 @@ $('text').onkeydown = (e) => {
   }
 };
 $('text').oninput = (e) => {
+  core.pulse(0.15);
   e.target.style.height = '';
   e.target.style.height = `${Math.min(e.target.scrollHeight + 2, 160)}px`;
 };
@@ -232,6 +324,12 @@ $('clear').onclick = () => {
   $('text').focus();
 };
 $('gomodels').onclick = () => openView('models');
+
+// Start typing anywhere in Chat.
+document.addEventListener('keydown', (e) => {
+  if (ai.view !== 'chat' || e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey || e.key === ' ') return;
+  if (document.activeElement === document.body && !document.querySelector('dialog[open], :popover-open')) $('text').focus();
+});
 
 document.addEventListener('view', (e) => {
   ai.view = e.detail;

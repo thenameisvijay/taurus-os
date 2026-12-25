@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""File actions, run as the desktop user and only inside their home folder.
+
+Trash follows the freedesktop.org layout, so other file managers can see it too.
+"""
+import datetime
+import json
+import os
+import pathlib
+import sys
+import urllib.parse
+
+HOME = pathlib.Path(os.environ["HOME"]).resolve()
+TRASH = HOME / ".local/share/Trash"
+
+
+def fail(why):
+    print(json.dumps({"error": why}))
+    sys.exit(1)
+
+
+def inside(text):
+    """Finds the item itself, never what a link points to, and keeps it within home."""
+    given = pathlib.Path(text)
+    if given.parts[:1] == ("~",):
+        given = pathlib.Path(*given.parts[1:])
+    path = HOME / given
+    path = path.parent.resolve() / path.name if path.name not in ("", "..") else path.resolve()
+    if path != HOME and HOME not in path.parents:
+        fail("That is outside your home folder.")
+    if any(p.startswith(".") for p in path.relative_to(HOME).parts):
+        fail("That is a hidden file or folder, which Taurus OS leaves alone.")
+    return path
+
+
+def show(path):
+    return str(path.relative_to(HOME))
+
+
+def size(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("bytes", "KB") else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+def list_folder(text):
+    path = inside(text)
+    if path.is_symlink() or not path.is_dir():
+        fail(f"There is no folder called '{text}'.")
+    items = []
+    for e in os.scandir(path):
+        if e.name.startswith("."):
+            continue
+        s = e.stat(follow_symlinks=False)
+        kind = "folder" if e.is_dir(follow_symlinks=False) else size(s.st_size)
+        items.append((s.st_mtime, {"name": e.name, "size": kind, "changed": str(datetime.date.fromtimestamp(s.st_mtime))}))
+    items.sort(key=lambda i: -i[0])
+    return {"folder": show(path), "count": len(items), "items": [i for _, i in items[:40]],
+            **({"note": "Only the 40 newest are listed."} if len(items) > 40 else {})}
+
+
+def trash(text):
+    path = inside(text)
+    if not os.path.lexists(path):
+        fail(f"There is nothing called '{text}'.")
+    if path == HOME:
+        fail("Your whole home folder cannot be moved to the trash.")
+    if path.lstat().st_dev != HOME.stat().st_dev:
+        fail("That is on another drive, so it could not be restored.")
+    try:
+        for d in ("files", "info"):
+            (TRASH / d).mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        fail("The trash folder cannot be used.")
+    n = 1
+    while True:
+        name = path.name if n == 1 else f"{path.stem}.{n}{path.suffix}"
+        info = TRASH / "info" / f"{name}.trashinfo"
+        try:
+            with open(info, "x") as f:   # Creating this first reserves the name.
+                f.write(f"[Trash Info]\nPath={urllib.parse.quote(str(path))}\n"
+                        f"DeletionDate={datetime.datetime.now().isoformat(timespec='seconds')}\n")
+            break
+        except FileExistsError:
+            n += 1
+    try:
+        os.rename(path, TRASH / "files" / name)
+    except OSError:
+        info.unlink()
+        fail(f"'{text}' could not be moved to the trash.")
+    return {"message": f"Moved {show(path)} to the trash.", "undo": {"item": name}}
+
+
+def restore(name):
+    info = TRASH / "info" / f"{name}.trashinfo"
+    if "/" in name or not info.is_file():
+        fail("That is no longer in the trash.")
+    line = next((l for l in info.read_text().splitlines() if l.startswith("Path=")), "Path=")
+    path = inside(urllib.parse.unquote(line[5:]))
+    if os.path.lexists(path):
+        fail(f"Something called '{show(path)}' is already there, so nothing was restored.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(TRASH / "files" / name, path)
+    info.unlink()
+    return {"message": f"Restored {show(path)}.", "undo": {"path": show(path)}}
+
+
+print(json.dumps({"list": list_folder, "trash": trash, "restore": restore}[sys.argv[1]](sys.argv[2])))

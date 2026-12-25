@@ -1,0 +1,4 @@
+#!/bin/sh
+export XDG_CURRENT_DESKTOP=Taurus XDG_SESSION_TYPE=wayland
+# Restart the desktop if it exits, without closing the user's other windows.
+exec labwc -C /usr/share/taurus/labwc -s "sh -c 'while :; do taurus-shell; sleep 2; done'"

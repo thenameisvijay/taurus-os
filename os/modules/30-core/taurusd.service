@@ -1,0 +1,31 @@
+[Unit]
+Description=Taurus OS core service
+Wants=taurus-helper.service
+
+[Service]
+ExecStart=/usr/bin/taurusd /etc/taurus/taurus.json
+User=taurusd
+Restart=on-failure
+RestartSec=2
+MemoryMax=128M
+TasksMax=64
+StateDirectory=taurus
+StateDirectoryMode=0750
+
+# Local-only and read-only. It can write only its activity log; approved actions are run by
+# taurus-helper, which accepts nothing but the capabilities in installed manifests.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

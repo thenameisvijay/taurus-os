@@ -3,7 +3,7 @@
     {
       "id": "qwen2.5-0.5b",
       "name": "Qwen2.5 0.5B",
-      "summary": "Fastest replies, simplest answers.",
+      "summary": "Fastest replies, simplest answers. Chat only.",
       "license": "Apache-2.0",
       "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_0.gguf",
       "sha256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
@@ -11,7 +11,8 @@
     {
       "id": "qwen2.5-1.5b",
       "name": "Qwen2.5 1.5B",
-      "summary": "Better answers, slower. Recommended for 4 GB.",
+      "summary": "Better answers, and can suggest actions. Recommended for 4 GB.",
+      "actions": true,
       "license": "Apache-2.0",
       "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_0.gguf",
       "sha256": "dcd819ff094852c38faba6873d8ff0c9d51eadb2844539e52042ae5d647bbfdb"
