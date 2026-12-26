@@ -1,0 +1,10 @@
+[Unit]
+Description=Taurus OS smart home, started when needed
+
+[Socket]
+ListenStream=/run/taurus-home/home.sock
+SocketGroup=taurus-home
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

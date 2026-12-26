@@ -1,0 +1,178 @@
+{
+  "api": "taurus.extension/v1",
+  "id": "org.taurus.sound",
+  "name": "Sound",
+  "version": "0.1.0",
+  "description": "Speakers, microphones and volume.",
+  "capabilities": [
+    {
+      "name": "sound.status",
+      "title": "Speakers and microphones",
+      "description": "List speakers and microphones.",
+      "risk": "read",
+      "runs_as": "user",
+      "ai": false,
+      "exec": [
+        "bin/sound",
+        "status"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.output",
+      "title": "Choose the speaker",
+      "description": "Choose which speaker plays sound.",
+      "risk": "change",
+      "runs_as": "user",
+      "ai": false,
+      "undo": "sound.output",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "Speaker"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "output",
+        "{device}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.input",
+      "title": "Choose the microphone",
+      "description": "Choose which microphone is used.",
+      "risk": "change",
+      "runs_as": "user",
+      "ai": false,
+      "undo": "sound.input",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "Microphone"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "input",
+        "{device}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.volume",
+      "title": "Change the volume",
+      "description": "Set the speaker volume (loudness).",
+      "risk": "change",
+      "runs_as": "user",
+      "undo": "sound.volume",
+      "args": {
+        "level": {
+          "type": "integer",
+          "min": 0,
+          "max": 100,
+          "description": "0 is silent, 100 is loudest"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "volume",
+        "{level}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.mic-volume",
+      "title": "Change the microphone volume",
+      "description": "Set the microphone volume.",
+      "risk": "change",
+      "runs_as": "user",
+      "ai": false,
+      "undo": "sound.mic-volume",
+      "args": {
+        "level": {
+          "type": "integer",
+          "min": 0,
+          "max": 100,
+          "description": "0 to 100"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "mic-volume",
+        "{level}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.mute",
+      "title": "Mute the speaker",
+      "description": "Mute or unmute the speaker.",
+      "risk": "change",
+      "runs_as": "user",
+      "undo": "sound.mute",
+      "args": {
+        "on": {
+          "type": "boolean",
+          "description": "true to mute, false to unmute"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "mute",
+        "{on}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.mic-mute",
+      "title": "Mute the microphone",
+      "description": "Mute or unmute the microphone.",
+      "risk": "change",
+      "runs_as": "user",
+      "ai": false,
+      "undo": "sound.mic-mute",
+      "args": {
+        "on": {
+          "type": "boolean",
+          "description": "true to mute, false to unmute"
+        }
+      },
+      "exec": [
+        "bin/sound",
+        "mic-mute",
+        "{on}"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.test-speaker",
+      "title": "Play a test sound",
+      "description": "Play three notes.",
+      "risk": "read",
+      "runs_as": "user",
+      "ai": false,
+      "exec": [
+        "bin/sound",
+        "test-speaker"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "sound.test-mic",
+      "title": "Test the microphone",
+      "description": "Record four seconds and play them back.",
+      "risk": "read",
+      "runs_as": "user",
+      "ai": false,
+      "exec": [
+        "bin/sound",
+        "test-mic"
+      ],
+      "timeout_ms": 40000
+    }
+  ]
+}

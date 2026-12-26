@@ -136,6 +136,8 @@ const core = (() => {
   // busy device the picture gives way: at most about a third of the page's time, a tenth when idle.
   function pace() {
     const idle = performance.now() - lastTouch, busy = lively() || idle < 1500;
+    // While the AI works, the processor is worth more to it than smooth movement is to anyone.
+    if (['thinking', 'loading', 'answering'].includes(state)) return Math.max(Math.min(15000, cost * 12), 125);
     return Math.max(Math.min(15000, cost * (busy ? 2 : 9)), busy ? 33 : idle < 60000 ? 66 : 1000);
   }
   function next(wait = 0) {

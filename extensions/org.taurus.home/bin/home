@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+"""Passes a request to the smart home service, the only part that talks to the home network."""
+import json
+import os
+import socket
+import sys
+
+what, args = sys.argv[1], sys.argv[2:]
+request = {
+    "list": lambda: {}, "known": lambda: {}, "find": lambda: {}, "forget": lambda d: {"device": d},
+    "switch": lambda d, on: {"device": d, "on": on == "true"}, "dim": lambda d, level: {"device": d, "level": int(level)},
+    "rename": lambda d, name: {"device": d, "name": name},
+    "account": lambda user: {"user": user, "password": json.load(sys.stdin)["password"]},
+}[what](*args)
+try:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(55)
+        s.connect(os.environ.get("TAURUS_HOME_SOCKET", "/run/taurus-home/home.sock"))
+        s.sendall(json.dumps({"do": what, "args": request}).encode() + b"\n")
+        answer = json.loads(s.makefile().readline())
+except (OSError, ValueError) as e:
+    print(e, file=sys.stderr)
+    answer = {"error": "The smart home service is not running."}
+print(json.dumps(answer))
+sys.exit("error" in answer)

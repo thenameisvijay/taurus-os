@@ -263,6 +263,7 @@ AGENT = """<node><interface name="org.bluez.Agent1"><method name="Release"/>
 <method name="RequestAuthorization"><arg type="o" direction="in"/></method>
 <method name="AuthorizeService"><arg type="o" direction="in"/><arg type="s" direction="in"/></method>
 <method name="Cancel"/></interface></node>"""
+AUDIO_SINK = "0000110b-0000-1000-8000-00805f9b34fb"   # Says "I play sound", even without an icon.
 KINDS = {"audio": "Sound", "input-keyboard": "Keyboard", "input-mouse": "Mouse", "input-gaming": "Controller",
          "phone": "Phone", "computer": "Computer", "video": "Display"}
 
@@ -297,6 +298,10 @@ class Bluetooth:
     def devices(self):
         return {p: o["org.bluez.Device1"] for p, o in self.objects().items() if "org.bluez.Device1" in o}
 
+    @staticmethod
+    def is_sound(device):
+        return device.get("Icon", "").startswith("audio") or AUDIO_SINK in device.get("UUIDs", [])
+
     def path(self, address):
         return next((p for p, d in self.devices().items() if d["Address"] == address), None)
 
@@ -308,6 +313,12 @@ class Bluetooth:
 
     def list(self):
         self.look(8)
+        out = self.known()
+        self.call(ADAPTER, "org.bluez.Adapter1", "StopDiscovery")
+        return out
+
+    def known(self):
+        """Without searching first, so the answer is quick."""
         found = []
         for d in self.devices().values():
             # Things that do not say their name are rarely something a person wants to connect.
@@ -315,9 +326,8 @@ class Bluetooth:
                 continue
             icon = d.get("Icon", "")
             found.append({"address": d["Address"], "name": d.get("Alias") or d["Address"],
-                          "kind": next((v for k, v in KINDS.items() if icon.startswith(k)), ""),
+                          "kind": "Sound" if self.is_sound(d) else next((v for k, v in KINDS.items() if icon.startswith(k)), ""),
                           "paired": d["Paired"], "connected": d["Connected"], "signal": d.get("RSSI", -200)})
-        self.call(ADAPTER, "org.bluez.Adapter1", "StopDiscovery")
         found.sort(key=lambda d: (not d["connected"], not d["paired"], -d["signal"]))
         return {"devices": found[:40]}
 
@@ -350,9 +360,16 @@ class Bluetooth:
                       self.GLib.Variant("(ssv)", ("org.bluez.Device1", "Trusted", self.GLib.Variant("b", True))))
         _, error = self.call(path, "org.bluez.Device1", "Connect", None, 20)
         if error and "AlreadyConnected" not in error:
+            if self.is_sound(device) and ("profile-unavailable" in error or "NotAvailable" in error):
+                fail(f"{name} is paired, but the sound system is not ready for it. Wait a moment and connect again.")
             if "profile-unavailable" in error or "NotAvailable" in error:
                 fail(f"{name} is paired, but Taurus OS does not support this kind of device yet.")
             fail(f"{name} {'paired but ' if paired_now else ''}did not connect. Make sure it is on and nearby.")
+        if self.is_sound(device):
+            # Without a working sound link, speakers hang up after a moment and change input.
+            wait(lambda done: None, 4)
+            if not self.devices().get(path, {}).get("Connected"):
+                fail(f"{name} connected, then hung up. Connect again, or check that no phone is using it.")
         return {"message": f"Connected to {name}.", "undo": {"address": address}}
 
     def disconnect(self, address):

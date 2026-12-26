@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+"""Speakers and microphones, through PipeWire. Runs as the desktop user, whose sound this is."""
+import array
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+RATE = 48000
+
+
+def fail(why):
+    print(json.dumps({"error": why}))
+    sys.exit(1)
+
+
+def run(*command, seconds=8):
+    try:
+        r = subprocess.run(command, capture_output=True, text=True, timeout=seconds)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(e, file=sys.stderr)
+        return None
+    if r.returncode:
+        print(r.stderr.strip()[:500], file=sys.stderr)
+        return None
+    return r.stdout
+
+
+def bluetooth(props):
+    """The device's address. A headset's microphone is a stand-in that only has it in its name."""
+    m = re.match(r"bluez_\w+\.([0-9A-F]{2}(?:[:_][0-9A-F]{2}){5})", props["node.name"], re.I)
+    return props.get("api.bluez5.address") or (m[1].replace("_", ":").upper() if m else None)
+
+
+def describe(dump):
+    """Picks speakers, microphones and the ones in use out of PipeWire's full description."""
+    found, chosen = {"outputs": [], "inputs": []}, {}
+    for o in dump:
+        for m in o.get("metadata") or []:
+            if (o.get("props") or {}).get("metadata.name") == "default" and isinstance(m.get("value"), dict):
+                chosen[m["key"]] = m["value"].get("name")
+        info = o.get("info") or {}
+        props = info.get("props") or {}
+        kind = str(props.get("media.class", ""))
+        where = "outputs" if kind == "Audio/Sink" else "inputs" if kind.startswith("Audio/Source") else None
+        if not where or not props.get("node.name") or props["node.name"] == "auto_null":
+            continue
+        found[where].append({
+            "id": props["node.name"], "number": o["id"],
+            "name": props.get("node.description") or props.get("node.nick") or props["node.name"],
+            "bluetooth": bluetooth(props)})
+    for where, key in (("outputs", "default.audio.sink"), ("inputs", "default.audio.source")):
+        for d in found[where]:
+            d["current"] = d["id"] == chosen.get(key)
+        # Without a choice PipeWire can name a speaker as the microphone. Use a real one instead.
+        if found[where] and not any(d["current"] for d in found[where]):
+            found[where][0]["current"] = True
+        found[where].sort(key=lambda d: d["name"].lower())
+    return found
+
+
+def read_volume(text):
+    """Understands `wpctl get-volume`, such as "Volume: 0.35 [MUTED]"."""
+    try:
+        return {"volume": round(100 * float(text.split()[1])), "muted": "[MUTED]" in text}
+    except (AttributeError, IndexError, ValueError):
+        return {"volume": None, "muted": False}
+
+
+def look():
+    out = run("pw-dump")
+    if not out:
+        fail("The sound system is not running. Restart the device to start it.")
+    found = describe(json.loads(out))
+    for d in found["outputs"] + found["inputs"]:
+        d.update(read_volume(run("wpctl", "get-volume", str(d["number"]))))
+    return found
+
+
+WORDS = {"outputs": "speaker", "inputs": "microphone"}
+
+
+def in_use(where):
+    device = next((d for d in look()[where] if d["current"]), None)
+    return device or fail(f"No {WORDS[where]} was found.")
+
+
+def choose(where, name):
+    devices = look()[where]
+    wanted = next((d for d in devices if d["id"] == name), None)
+    before = next((d for d in devices if d["current"]), None)
+    if wanted is None:
+        fail(f"That {WORDS[where]} is no longer connected.")
+    if run("wpctl", "set-default", str(wanted["number"])) is None:
+        fail(f"{wanted['name']} could not be selected.")
+    done = {"message": f"Now using {wanted['name']}."}
+    if before and before["id"] != name:
+        done["undo"] = {"device": before["id"]}
+    return done
+
+
+def volume(where, level):
+    device = in_use(where)
+    if run("wpctl", "set-volume", str(device["number"]), f"{int(level) / 100:.2f}") is None:
+        fail("The volume could not be changed.")
+    if device["muted"] and int(level) and run("wpctl", "set-mute", str(device["number"]), "0") is None:
+        fail("The volume was changed, but the sound is still muted.")
+    done = {"message": f"{device['name']} is now at {int(level)}%."}
+    if device["volume"] is not None:
+        done["undo"] = {"level": min(100, device["volume"])}
+    return done
+
+
+def mute(where, on):
+    device = in_use(where)
+    if run("wpctl", "set-mute", str(device["number"]), "1" if on == "true" else "0") is None:
+        fail("The sound could not be muted." if on == "true" else "The sound could not be switched back on.")
+    return {"message": f"{device['name']} is {'muted' if on == 'true' else 'no longer muted'}.", "undo": {"on": device["muted"]}}
+
+
+def write_wav(path, samples):
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, RATE, 0, "NONE", ""))
+        w.writeframes(array.array("h", samples).tobytes())
+
+
+def scratch():
+    # In memory, so a recording never touches the card.
+    return tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR"), prefix="taurus-sound-")
+
+
+def test_speaker():
+    device = in_use("outputs")
+    samples = []
+    for note in (523.25, 659.25, 783.99):
+        n = int(RATE * 0.28)
+        samples += [int(9000 * math.sin(math.tau * note * i / RATE) * math.sin(math.pi * i / n)) for i in range(n)]
+    with scratch() as d:
+        file = pathlib.Path(d) / "test.wav"
+        write_wav(file, samples)
+        if run("pw-play", str(file), seconds=10) is None:
+            fail(f"{device['name']} did not play the test sound.")
+    return {"message": f"Played three notes on {device['name']}."}
+
+
+def loudness(samples):
+    """The loudest moment as a percentage of the most the microphone can report."""
+    return round(100 * max((abs(s) for s in samples), default=0) / 32768)
+
+
+def test_mic():
+    device = in_use("inputs")
+    with scratch() as d:
+        file = pathlib.Path(d) / "mic.wav"
+        recorder = subprocess.Popen(["pw-record", "--target", device["id"], "--rate", str(RATE), "--channels", "1", "--format", "s16", str(file)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(4)
+        recorder.terminate()
+        try:
+            _, error = recorder.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            recorder.kill()
+            _, error = recorder.communicate()
+        try:
+            with wave.open(str(file)) as w:
+                samples = array.array("h", w.readframes(w.getnframes()))
+        except (OSError, EOFError, wave.Error):
+            print(error.decode(errors="replace")[:500], file=sys.stderr)
+            fail(f"{device['name']} could not be recorded.")
+        level = loudness(samples)
+        if level < 2:
+            return {"message": f"{device['name']} is connected, but heard nothing. Check its mute switch and volume.", "level": level}
+        played = bool(look()["outputs"]) and run("pw-play", str(file), seconds=12) is not None
+    return {"message": f"{device['name']} works{' and your recording was played back' if played else ''}. Loudest sound: {level}%.", "level": level}
+
+
+def main(what, *args):
+    return {
+        "status": look, "output": lambda d: choose("outputs", d), "input": lambda d: choose("inputs", d),
+        "volume": lambda v: volume("outputs", v), "mic-volume": lambda v: volume("inputs", v),
+        "mute": lambda on: mute("outputs", on), "mic-mute": lambda on: mute("inputs", on),
+        "test-speaker": test_speaker, "test-mic": test_mic,
+    }[what](*args)
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(*sys.argv[1:])))

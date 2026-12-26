@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Stands in for the AI service in the simulator. Replies are canned: no model runs."""
-import http.server, json, os, re, socketserver, sys, time
+import http.server, importlib.machinery, importlib.util, json, os, pathlib, re, socketserver, sys, time
+
+# The list of agents is the real thing; only the model's answers are made up.
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("taurus_ai", str(pathlib.Path(__file__).parent.parent / "ai/taurus-ai"))
+real = importlib.util.module_from_spec(importlib.util.spec_from_loader("taurus_ai", loader))
+loader.exec_module(real)
+agents = real.Agents()
 
 MODELS = {"small": ("Pretend small model", False), "large": ("Pretend large model", True)}
 state = {"model": "large", "state": "ready"}
 ACTIONS = [(r"hot|temperature|memory", "system.status", {}), (r"internet|online|connected", "network.status", {}),
-           (r"bluetooth", "bluetooth.power", {"on": False}), (r"restart|reboot", "system.restart", {}), (r"download|folder", "files.list", {"folder": "Downloads"})]
+           (r"bluetooth", "bluetooth.power", {"on": False}), (r"volume", "sound.volume", {"level": 40}), (r"restart|reboot", "system.restart", {}), (r"download|folder", "files.list", {"folder": "Downloads"})]
 
 
 def status():
     return {"engine": {**state, "error": None, "actions": state["state"] == "ready" and MODELS[state["model"]][1]},
-            "disk_free": 48 * 10**9,
+            "agents": agents.describe(), "disk_free": 48 * 10**9,
             "models": [{"id": i, "name": n, "summary": "Canned replies for trying the desktop.", "license": "None", "size": 10**9, "state": "installed"} for i, (n, _) in MODELS.items()]}
 
 
@@ -18,8 +25,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     log_message = lambda *_: None
     address_string = lambda _: "local"
 
-    def reply(self, body):
-        self.send_response(200)
+    def reply(self, body, code=200):
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
@@ -33,13 +40,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             state.update(model=m[1], state="ready")
         elif self.path.endswith("/stop"):
             state.update(model=None, state="stopped")
-        if not self.path.endswith("/chat"):
+        try:
+            if self.path.endswith("/agents/save"):
+                agents.save(body)
+            elif m := re.search(r"/agents/([a-z0-9-]+)/delete", self.path):
+                agents.delete(m[1])
+        except real.Problem as e:
+            return self.reply({"error": {"code": e.code, "message": e.message}}, e.status)
+        if not self.path.endswith(("/chat", "/plan", "/draft")):
             return self.reply(status())
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
         self.end_headers()
+        if self.path.endswith("/plan"):
+            time.sleep(2)
+            words = re.split(r",| and | then ", body["task"])
+            pick = lambda t: next((a for w, a in (("volume", "sound"), ("bluetooth", "network"), ("internet", "network"), ("hot|temperature", "system"), ("download", "files")) if re.search(w, t.lower())), "writer")
+            return self.line({"plan": [{"agent": pick(t), "task": t.strip()} for t in words[:4]]})
+        if self.path.endswith("/draft"):
+            time.sleep(2)
+            return self.line({"draft": {"name": "Tidy agent", "job": "Keeps the Downloads folder tidy.", "actions": ["files.list", "files.trash"]}})
         last = body["messages"][-1]
-        action = last["role"] == "user" and body.get("actions") and next((a for a in ACTIONS if re.search(a[0], last["content"].lower())), None)
+        action = last["role"] == "user" and body.get("actions") and next((a for a in ACTIONS if a[1] in [x["name"] for x in body["actions"]] and re.search(a[0], last["content"].lower())), None)
         time.sleep(1.5)
         if action:
             self.line({"action": {"name": action[1], "args": action[2]}})

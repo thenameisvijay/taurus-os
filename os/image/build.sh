@@ -58,7 +58,7 @@ e2fsck -fp "$root_dev" || [ $? -le 1 ]
 losetup -d "$root_dev"; losetup -d "$boot_dev"; root_dev=; boot_dev=
 
 echo "==> compress"
-name="taurus-0.3.0-rpi5"
+name="taurus-0.4.0-rpi5"
 xz -T0 -3 -c "$img" > "/out/$name.img.xz"
 (cd /out && sha256sum "$name.img.xz" > "$name.img.xz.sha256")
 ls -lh /out

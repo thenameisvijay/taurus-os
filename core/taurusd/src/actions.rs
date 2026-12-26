@@ -167,7 +167,9 @@ impl Actions {
         let Some((ext, cap)) = reg.capability(name) else {
             return refuse(404, "unknown_capability", format!("There is no action called '{name}'."));
         };
-        if source == "ai" && !cap.ai {
+        // Agents are the same AI under other names, and get the same limits.
+        let by_ai = source == "ai" || source.starts_with("agent:");
+        if by_ai && !cap.ai {
             return refuse(403, "not_for_ai", format!("The AI may not use '{name}'."));
         }
         if let Err(e) = cap.command(&args) {
@@ -184,7 +186,7 @@ impl Actions {
             let title = entry.title.clone();
             entry.state = if result.is_ok() { State::Done } else { State::Failed };
             // Worth a record when the AI looked at something; not each time a screen refreshes.
-            if source == "ai" {
+            if by_ai {
                 entry.message = result.as_ref().err().map(Failure::for_people);
                 let mut inner = self.lock();
                 let id = insert(&mut inner, entry);
@@ -410,6 +412,7 @@ mod tests {
         assert_eq!(a.propose(&reg, "sh", json!({}), "ai", ex).unwrap_err().code, "unknown_capability");
         assert_eq!(a.propose(&reg, "t.set", json!({"v": 10}), "ai", ex).unwrap_err().code, "bad_arguments");
         assert_eq!(a.propose(&reg, "t.private", json!({"v": 1}), "ai", ex).unwrap_err().code, "not_for_ai");
+        assert_eq!(a.propose(&reg, "t.private", json!({"v": 1}), "agent:files", ex).unwrap_err().code, "not_for_ai");
     }
 
     #[test]

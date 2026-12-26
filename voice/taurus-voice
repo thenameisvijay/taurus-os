@@ -1,0 +1,431 @@
+#!/usr/bin/python3
+"""Taurus OS voice: waits for "Hey Taurus", turns speech into text and text into speech.
+
+Started by the desktop, in the person's own session, so it uses whichever microphone and speaker
+PipeWire has chosen, headphones included. Everything happens on this device. Sound is held in
+memory for as long as it takes to understand it, and is never saved or sent.
+
+Talks to the desktop in lines of JSON.
+  In:   {"wake": true}      listen for the wake word, or stop
+        {"listen": true}    listen for one sentence now, after anything still being said
+        {"say": "text"}     speak, in turn;  {"hush": true} stops speaking and listening
+        {"voice": "joe"}
+  Out:  {"state": "off" | "waiting" | "listening" | "understanding" | "speaking"}
+        {"heard": "text"}   {"nothing": true}   {"woke": true}   {"error": "text"}
+"""
+import collections
+import difflib
+import json
+import os
+import pathlib
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.environ.get("TAURUS_VOICE_LIB", "/usr/lib/taurus/voice"))
+import numpy as np  # noqa: E402
+
+MODELS = pathlib.Path(os.environ.get("TAURUS_VOICE_MODELS", "/usr/share/taurus/voice"))
+RATE = 16000
+CHUNK = RATE // 10
+BEFORE = 1.6          # Seconds kept from before the wake word was noticed.
+PATIENCE = 6.0        # How long to wait for someone to start talking.
+SILENCE = 0.8         # A pause this long ends a sentence.
+LONGEST = 15.0
+VOICES = {"joe": "en_US-joe-medium", "john": "en_US-john-medium", "norman": "en_US-norman-medium"}
+# Calm and a little low, like a ship's computer that has seen worse.
+PITCH, SPEED = 0.94, 1.04
+
+# Sounds as in the CMU dictionary. Eager on purpose: `after_name` then checks every match.
+WAKE = ["HH EY1 T AO1 R AH0 S @GREETING", "HH AY1 T AO1 R AH0 S @GREETING", "T AO1 R AH0 S @NAME"]
+LOUDER = 2.5          # The wake model was trained on closer microphones.
+# How the recogniser may spell the name. The wake model alone also reacts to "he tore us apart".
+NAME = re.compile(r"^\W*(?:(?:hey|hay|hi|high|a|okay|ok|oh)\W+|(?:hey|hay|hi|he|ae|ay|ey|eh|a|ke|kay|ki)\W*)?(?:t(?:au|o|oa|ou|a|aw|al)r+[aeiou]+s+(?:es)?|tours|tories|chorus|horus|taurus's)\b[\s,.!?;:-]*", re.I)
+# The same after a greeting, where rarer spellings are safe: "Hi tourists", "Hey tour".
+GREETED = re.compile(r"^\W*(?:(?:hey|hay|hi|high|key|pay|my|k|eight)\W+(?:tour(?:s|er|ists?)?|torch|torah?|torr?[aeiou]+s?)|(?:a|i)\W+tourists?)\b[\s,.!?;:-]*", re.I)
+# And when nothing else was said at all.
+ALONE = re.compile(r"^\W*(?:(?:a|hey|hi)\W+)?(?:tourists?|tours?|tori|torah?|torque|tortoise|horace|troy|tor)\W*$", re.I)
+CALLS = ("heytaurus", "hitaurus", "heytorus", "hitorus")
+ALIKE = 0.74
+# Clearly something else, however alike it looks.
+OTHERS = {"boris", "doris", "darius", "horse", "horses", "doors", "us", "store", "stories", "tore"}
+
+
+def after_name(text, greeted=False):
+    """What was said after the name, or None if the name was not there."""
+    m = NAME.match(text) or (GREETED.match(text) if greeted else None)
+    if m:
+        return text[m.end():].strip()
+    if ALONE.match(text):
+        return ""
+    if greeted:
+        # A greeting was heard too, so the spelling may be further off: "Heat taurus", "Hi tourists".
+        spans = list(re.finditer(r"[\w']+", text))[:3]
+        for n in range(1, len(spans) + 1):
+            if spans[n - 1].group().lower() in OTHERS:
+                return None
+            said = "".join(w.group() for w in spans[:n]).lower()
+            if max(difflib.SequenceMatcher(None, said, c).ratio() for c in CALLS) >= ALIKE:
+                return text[spans[n - 1].end():].strip(" ,.!?;:-")
+    return None
+
+
+def for_speech(text):
+    """Leaves out what makes sense on a screen but not aloud."""
+    text = re.sub(r"```.*?(```|$)", " There is some code on the screen. ", text, flags=re.S)
+    text = re.sub(r"https?://\S+", "a link", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(\d)\s*°\s*C\b", r"\1 degrees", text).replace("°", " degrees").replace("%", " percent").replace("&", " and ")
+    text = re.sub(r"^\s*(?:[-*•]|#+)\s+", "", text, flags=re.M)
+    text = re.sub(r"[*_`#|<>~^{}\[\]\\]", "", text)
+    text = re.sub(r"[^\w\s.,;:!?'\"()/+=$€£-]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def sentences(text):
+    """Short pieces, so speech starts soon and can be stopped between them."""
+    parts = re.split(r"(?<=[.!?;:])\s+|\n+", text)
+    return [p for p in map(for_speech, parts) if re.search(r"\w", p)]
+
+
+def trim(sound):
+    """Takes the quiet off both ends. After a second of it, the recogniser misses short phrases altogether."""
+    step = RATE // 50
+    if len(sound) < step * 5:
+        return sound
+    levels = np.sqrt(np.mean(sound[:len(sound) // step * step].reshape(-1, step) ** 2, axis=1))
+    loud = np.flatnonzero(levels > max(0.06 * levels.max(), 1.5 * np.percentile(levels, 10)))
+    if not len(loud):
+        return sound
+    return sound[max(0, loud[0] - 6) * step:(loud[-1] + 10) * step]
+
+
+class Ears:
+    """The three listening models. Each does its own job and none sees more than it needs."""
+
+    def __init__(self, models=MODELS):
+        import sherpa_onnx as so
+        self.so = so
+        k = models / "wake"
+        words = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"taurus-wake-{os.getpid()}"
+        words.write_text("\n".join(WAKE) + "\n")
+        try:
+            self.wake = so.KeywordSpotter(
+                tokens=str(k / "tokens.txt"), encoder=str(k / "encoder.onnx"), decoder=str(k / "decoder.onnx"),
+                joiner=str(k / "joiner.onnx"), keywords_file=str(words), num_threads=1,
+                keywords_threshold=0.1, keywords_score=1.5, max_active_paths=12)
+        finally:
+            words.unlink()
+        t = models / "hear"
+        self.text = so.OfflineRecognizer.from_moonshine_v2(
+            encoder=str(t / "encoder.ort"), decoder=str(t / "decoder.ort"), tokens=str(t / "tokens.txt"), num_threads=2)
+        self.vad_config = so.VadModelConfig(
+            silero_vad=so.SileroVadModelConfig(model=str(models / "vad.onnx"), threshold=0.45, min_silence_duration=0.25, min_speech_duration=0.15),
+            sample_rate=RATE, num_threads=1)
+        self.fresh()
+
+    def fresh(self):
+        self.stream = self.wake.create_stream()
+
+    def woke(self, sound):
+        """GREETING or NAME when the wake word seems to have been said."""
+        self.stream.accept_waveform(RATE, np.clip(sound * LOUDER, -1, 1))
+        found = None
+        while self.wake.is_ready(self.stream):
+            self.wake.decode_stream(self.stream)
+            if result := self.wake.get_result(self.stream):
+                found = result
+                self.wake.reset_stream(self.stream)
+        return found
+
+    def vad(self):
+        return self.so.VoiceActivityDetector(self.vad_config, buffer_size_in_seconds=20)
+
+    def read(self, sound):
+        # The recogniser is steadier with a little quiet at both ends, and at an even loudness.
+        loudest = float(np.max(np.abs(sound))) if len(sound) else 0.0
+        if loudest < 0.004:
+            return ""
+        sound = trim(sound)
+        sound = np.concatenate([np.zeros(RATE // 4, "float32"), sound * min(8.0, 0.6 / loudest), np.zeros(RATE // 3, "float32")])
+        s = self.text.create_stream()
+        s.accept_waveform(RATE, sound)
+        self.text.decode_stream(s)
+        return s.result.text.strip()
+
+
+class Sentence:
+    """Collects sound until the person stops talking."""
+
+    def __init__(self, vad, before=(), patience=PATIENCE):
+        self.vad, self.kept, self.patience = vad, list(before), patience
+        self.time = self.quiet = 0.0
+        self.spoke = False
+
+    def add(self, sound):
+        """True once there is nothing more to wait for."""
+        self.kept.append(sound)
+        self.vad.accept_waveform(sound)
+        seconds = len(sound) / RATE
+        self.time += seconds
+        if self.vad.is_speech_detected():
+            self.spoke, self.quiet = True, 0.0
+        else:
+            self.quiet += seconds
+        while not self.vad.empty():
+            self.vad.pop()
+        return self.time > LONGEST or (self.quiet >= SILENCE if self.spoke else self.time > self.patience)
+
+    def sound(self):
+        return np.concatenate(self.kept) if self.kept else np.zeros(0, "float32")
+
+
+class Mouth:
+    def __init__(self, voice="joe", models=MODELS):
+        self.models, self.tts = models, None
+        self.name = voice if voice in VOICES else "joe"
+
+    def use(self, name):
+        if name in VOICES and name != self.name and (self.models / "speak" / f"{VOICES[name]}.onnx").exists():
+            self.name, self.tts = name, None
+
+    def make(self, text):
+        """Speech as 16-bit sound, and its rate."""
+        self.ready()
+        out = self.tts.generate(text, sid=0, speed=SPEED)
+        sound = np.clip(np.array(out.samples, "float32"), -1, 1)
+        return (sound * 32000).astype("<i2").tobytes(), int(out.sample_rate * PITCH)
+
+    def ready(self):
+        """Loads the voice. Done early, as it takes seconds and a reply should not wait for it."""
+        if self.tts is None:
+            import sherpa_onnx as so
+            d = self.models / "speak"
+            self.tts = so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(
+                vits=so.OfflineTtsVitsModelConfig(model=str(d / f"{VOICES[self.name]}.onnx"), tokens=str(d / f"{VOICES[self.name]}.tokens.txt"), data_dir=str(d / "espeak-ng-data")),
+                num_threads=2)))
+
+
+class Voice:
+    def __init__(self, ears, mouth, out):
+        self.ears, self.mouth, self.out = ears, mouth, out
+        self.wake = self.asked = False
+        self.lines = queue.Queue()      # What is still to be said; None means "now listen".
+        self.speaking = threading.Event()
+        self.player = self.recorder = None
+        self.turn = 0                   # Goes up when everything planned is called off.
+        self.state = None
+        self.lock = threading.Lock()
+
+    def tell(self, **event):
+        with self.lock:
+            self.out.write(json.dumps(event) + "\n")
+            self.out.flush()
+
+    def show(self, state):
+        if state != self.state:
+            self.state = state
+            self.tell(state=state)
+
+    def rest(self):
+        self.show("waiting" if self.wake else "off")
+
+    def take(self, order):
+        if "wake" in order:
+            self.wake = order["wake"] is True
+            if not self.speaking.is_set() and not self.asked:
+                self.rest()
+        if isinstance(order.get("voice"), str):
+            self.mouth.use(order["voice"])
+        if order.get("hush"):
+            self.turn += 1
+            self.asked = False
+            while not self.lines.empty():
+                self.lines.get_nowait()
+            if self.player and self.player.poll() is None:
+                self.player.kill()
+        if isinstance(order.get("say"), str):
+            for s in sentences(order["say"][:4000]):
+                self.lines.put(s)
+        if order.get("listen"):
+            self.lines.put(None)
+
+    # ---- Speaking
+
+    def speak_forever(self):
+        try:
+            self.mouth.ready()
+        except Exception as e:   # Reported when something is to be said.
+            print(f"speaking: {e!r}", file=sys.stderr)
+        while True:
+            line = self.lines.get()
+            if line is None:
+                self.asked = True
+                self.show("listening")
+                continue
+            turn = self.turn
+            self.speaking.set()
+            self.show("speaking")
+            try:
+                self.play_until_empty(line, turn)
+            except (OSError, RuntimeError) as e:
+                print(f"speaking: {e}", file=sys.stderr)
+                self.tell(error="The reply could not be spoken. Check the speaker in the sound menu.")
+            time.sleep(0.25)   # Lets the room go quiet, so it does not hear itself.
+            self.speaking.clear()
+            if not self.asked and self.lines.empty():
+                self.rest()
+
+    def play_until_empty(self, line, turn):
+        """One player for the whole reply, so there are no gaps or clicks between sentences."""
+        rate = None
+        try:
+            while line is not None and turn == self.turn:
+                sound, need = self.mouth.make(line)
+                if turn != self.turn:
+                    return
+                if self.player is None or need != rate:
+                    self.finish()
+                    rate = need
+                    self.player = subprocess.Popen(["pw-play", "--raw", "--rate", str(rate), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE)
+                try:
+                    self.player.stdin.write(sound + bytes(rate // 5 * 2))
+                    self.player.stdin.flush()
+                except BrokenPipeError:
+                    if turn == self.turn:
+                        raise OSError("the player stopped") from None
+                    return
+                try:
+                    line = self.lines.get(timeout=0.3)   # The next sentence may still be on its way.
+                except queue.Empty:
+                    return
+            if line is None and turn == self.turn:
+                self.lines.put(None)
+        finally:
+            self.finish()
+
+    def finish(self):
+        p, self.player = self.player, None
+        if p:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            p.wait()
+
+    # ---- Listening
+
+    def microphone(self):
+        """Sound from the chosen microphone, only while there is a reason to listen."""
+        while True:
+            if not (self.wake or self.asked):
+                time.sleep(0.1)
+                continue
+            self.recorder = subprocess.Popen(["pw-record", "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"], stdout=subprocess.PIPE)
+            started = time.monotonic()
+            try:
+                while self.wake or self.asked:
+                    data = self.recorder.stdout.read(CHUNK * 2)
+                    if len(data) < CHUNK * 2:
+                        break
+                    yield np.frombuffer(data, "<i2").astype("float32") / 32768
+            finally:
+                self.recorder.kill()
+                self.recorder.wait()
+            if self.wake or self.asked:
+                if self.asked:
+                    self.asked = False
+                    self.tell(error="No sound came from the microphone. Check it in the sound menu.")
+                    self.rest()
+                time.sleep(3 if time.monotonic() - started < 3 else 0.2)
+
+    def listen_forever(self):
+        before = collections.deque(maxlen=int(BEFORE * RATE / CHUNK))
+        sentence, by_name, noise, busy = None, None, 0.01, 0
+        for sound in self.microphone():
+            if self.speaking.is_set():
+                before.clear()
+                sentence = None
+                self.ears.fresh()
+                continue
+            if sentence is None and self.asked:
+                sentence, by_name = Sentence(self.ears.vad()), None
+                before.clear()
+            if sentence is None:
+                before.append(sound)
+                # In a quiet room even the small wake model can rest.
+                level = float(np.sqrt(np.mean(sound ** 2)))
+                noise = min(level, noise * 1.01) if level < noise * 1.01 else noise * 1.01
+                busy = 15 if level > max(0.0015, noise * 1.6) else busy - 1
+                if busy < 0:
+                    continue
+                if match := self.ears.woke(sound):
+                    sentence, by_name = Sentence(self.ears.vad(), before, patience=1.2), match
+                    sentence.spoke = True
+                    before.clear()
+                    self.show("listening")
+                continue
+            if not self.asked and not by_name:   # Called off.
+                sentence = None
+                self.rest()
+                continue
+            if sentence.add(sound):
+                turn, heard, said = self.turn, sentence, by_name
+                sentence = None
+                self.show("understanding")
+                text = self.ears.read(heard.sound()) if heard.spoke else ""
+                self.ears.fresh()
+                self.understood(text, said, turn)
+
+    def understood(self, text, by_name, turn):
+        self.asked = False
+        if turn != self.turn:
+            self.rest()
+            return
+        if by_name:
+            text = after_name(text, by_name == "GREETING")
+            if text is None:             # Something that only sounded like the name.
+                self.rest()
+                return
+            self.tell(woke=True)
+        elif (rest := after_name(text)) is not None and re.search(r"\w", text):
+            by_name, text = True, rest
+        if by_name and not re.search(r"\w", text):   # Just the name: the question comes next.
+            self.lines.put("Yes?")
+            self.lines.put(None)
+            return
+        self.rest()
+        if re.search(r"\w", text):
+            self.tell(heard=text)
+        else:
+            self.tell(nothing=True)
+
+
+def main():
+    try:
+        voice = Voice(Ears(), Mouth(), sys.stdout)
+    except Exception as e:
+        print(f"voice: {e!r}", file=sys.stderr)
+        print(json.dumps({"error": "Voice could not start. Its files may be missing or damaged."}), flush=True)
+        sys.exit(1)
+    voice.rest()
+    for job in (voice.speak_forever, voice.listen_forever):
+        threading.Thread(target=job, daemon=True).start()
+    for line in sys.stdin:      # Ends when the desktop does.
+        try:
+            order = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(order, dict):
+            voice.take(order)
+    voice.take({"hush": True, "wake": False})
+    if voice.recorder and voice.recorder.poll() is None:
+        voice.recorder.kill()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

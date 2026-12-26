@@ -22,7 +22,7 @@ function describeArg(k, v) {
 
 // Requests are asked one at a time, in order.
 let asking = Promise.resolve();
-function askApproval(request, who) {
+function askApproval(request, who, byAi) {
   const turn = asking.then(() => new Promise((resolve) => {
     const box = $('approval');
     $('appwho').textContent = who ? `${who} wants to:` : 'You asked to:';
@@ -47,20 +47,23 @@ function askApproval(request, who) {
     $('appno').onclick = () => box.close();
     box.onclose = () => resolve(answer);
     const before = core.state;
-    if (who === 'The AI') core.set('asking');
+    if (byAi) core.set('asking');
     box.addEventListener('close', () => { if (core.state === 'asking') core.set(before); }, { once: true });
     box.showModal();
     $('appno').focus();
+    voice.askAloud(request, byAi);
   }));
   asking = turn.catch(() => {});
   return turn;
 }
 
+const isAi = (source) => source === 'ai' || source.startsWith('agent:');
+
 /** Reads at once; asks first for anything else. Resolves to the outcome, or throws. */
 async function perform(capability, args, source, who) {
   const request = await actionPost('', { capability, args: args ?? {}, source });
   if (request.state !== 'needs_approval') return request;
-  if (await askApproval(request, who)) return actionPost(`/${request.id}/approve`);
+  if (await askApproval(request, who, isAi(source))) return actionPost(`/${request.id}/approve`);
   return actionPost(`/${request.id}/cancel`);
 }
 
@@ -97,13 +100,13 @@ const outcomes = {
 
 function eventRow(e) {
   const li = document.createElement('li');
-  li.classList.toggle('byai', e.source === 'ai');
+  li.classList.toggle('byai', isAi(e.source));
   const text = document.createElement('div');
   const h = document.createElement('h3');
   h.textContent = e.title;
   const about = document.createElement('p');
   about.className = 'about';
-  const who = e.source === 'ai' ? 'Suggested by the AI' : e.source.startsWith('panel:') ? `Asked for by ${e.source.slice(6)}` : 'By you';
+  const who = e.source === 'ai' ? 'Suggested by the AI' : e.source.startsWith('agent:') ? `Suggested by ${agentName(e.source.slice(6))}` : e.source.startsWith('panel:') ? `Asked for by ${e.source.slice(6)}` : 'By you';
   const details = Object.entries(e.args).map(([k, v]) => describeArg(k, v).join(': ')).join(', ');
   about.textContent = [localTime(new Date(e.time_ms), { dateStyle: 'medium', timeStyle: 'short' }), who, details].filter(Boolean).join('. ');
   const state = document.createElement('p');

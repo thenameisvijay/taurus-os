@@ -10,6 +10,26 @@ async function aiPost(path, body) {
   return data;
 }
 
+/** Sends a question and calls `take` for each event of the streamed answer. */
+async function aiStream(path, body, signal, take) {
+  const r = await fetch(`/v1/ai/${path}`, { method: 'POST', headers: { 'X-Taurus-Client': 'desktop' }, body: JSON.stringify(body), signal });
+  if (!r.ok) throw new Error((await r.json()).error.message);
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const lines = (rest + decoder.decode(value, { stream: true })).split('\n');
+    rest = lines.pop();
+    for (const line of lines) {
+      const event = line && JSON.parse(line);
+      if (event?.error) throw new Error(event.error.message);
+      if (event) take(event);
+    }
+  }
+}
+
 const gigabytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
 const modelName = (id) => ai.status?.models.find((m) => m.id === id)?.name ?? id;
 
@@ -26,6 +46,7 @@ async function refreshAi() {
     ai.status = null;
   }
   renderModels();
+  renderAgents();
   renderChatState();
 }
 
@@ -146,13 +167,13 @@ function renderChatState() {
   flag($('welcome'), 'hidden', $('log').childElementCount > 0);
   flag($('clear'), 'hidden', !$('welcome').hidden);
   $('chat').classList.toggle('begun', $('welcome').hidden);
-  if (!ai.abort) core.set(!ai.status ? 'trouble' : ready ? 'ready' : state === 'loading' ? 'loading' : 'off');
-  showIdeas(ready);
+  if (!ai.abort && !ai.agentsWorking) core.set(!ai.status ? 'trouble' : ready ? 'ready' : state === 'loading' ? 'loading' : 'off');
+  showIdeas(ready && !ai.agentsWorking);
   flag($('nomodel'), 'hidden', ready || state === 'loading' || ai.history.length > 0);
-  const hint = ready ? `Ask ${modelName(ai.status.engine.model)}` : state === 'loading' ? 'The model is starting' : 'No model is running';
+  const hint = ready && ai.agentsWorking ? 'Your agents are using the model. Pause them in Models to chat' : ready ? `Ask ${modelName(ai.status.engine.model)}` : state === 'loading' ? 'The model is starting' : 'No model is running. Simple orders still work';
   attr($('text'), 'placeholder', hint);
   put($('send'), ai.abort ? 'Stop' : 'Send');
-  flag($('send'), 'disabled', !ai.abort && !ready);
+  flag($('send'), 'disabled', false);
 }
 
 // Something to press for a first conversation. The first set needs a model that can act.
@@ -188,6 +209,7 @@ function showOutcome(result, record) {
   const text = document.createElement('span');
   text.textContent = result.state === 'cancelled' ? 'Cancelled. Nothing was changed.' : result.message ?? 'Done.';
   el.append(text);
+  if (ai.spoken) voice.say(text.textContent);
   if (result.can_undo) {
     el.append(undoButton(result.id, (undone) => {
       el.lastChild.remove();
@@ -202,10 +224,7 @@ async function stream(messages, actions) {
   const el = bubble('assistant waiting', messages.at(-1).role === 'tool' ? 'Reading the result' : 'Thinking');
   core.set('thinking');
   const out = { text: '', action: null, end: null, failure: null };
-  const take = (line) => {
-    if (!line) return;
-    const event = JSON.parse(line);
-    if (event.error) out.failure = event.error.message;
+  const take = (event) => {
     if (event.done) out.end = event;
     if (event.action) out.action = event.action;
     if (event.text) {
@@ -214,37 +233,37 @@ async function stream(messages, actions) {
       const box = $('chat').parentElement;
       const following = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       out.text += event.text;
+      if (ai.spoken) voice.along(out.text);
       el.className = 'message assistant';
       el.textContent = out.text;
       if (following) box.scrollTop = 1e9;
     }
   };
   try {
-    const r = await fetch('/v1/ai/chat', {
-      method: 'POST', headers: { 'X-Taurus-Client': 'desktop' }, body: JSON.stringify({ messages, actions }), signal: ai.abort.signal,
-    });
-    if (!r.ok) throw new Error((await r.json()).error.message);
-    const reader = r.body.getReader();
-    const decoder = new TextDecoder();
-    let rest = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const lines = (rest + decoder.decode(value, { stream: true })).split('\n');
-      rest = lines.pop();
-      lines.forEach(take);
-    }
-    if (!out.end && !out.failure) out.failure = 'The reply stopped early.';
+    await aiStream('chat', { messages, actions, spoken: ai.spoken }, ai.abort.signal, take);
+    if (!out.end) out.failure = 'The reply stopped early.';
   } catch (e) {
     out.failure = e.name === 'AbortError' ? 'Stopped.' : e.message;
   }
   if (!out.text.trim()) el.remove();
+  if (ai.spoken) voice.along(out.text, true);
   return out;
 }
 
 const MAX_LOOKUPS = 3;
 
-async function ask(question) {
+async function ask(question, spoken = false) {
+  ai.spoken = spoken;
+  // Plain orders need no AI. The person gave them, so they run at once, and can be undone.
+  if (await obey(question)) return;
+  if (ai.status?.engine.state !== 'ready' || ai.agentsWorking) {
+    const why = ai.agentsWorking ? 'Your agents are using the model. Ask me again when they are done.' : 'No model is running, so I can only take simple orders. Start one in Models.';
+    bubble('user', question);
+    bubble('note', why);
+    if (spoken) voice.say(why);
+    renderChatState();
+    return;
+  }
   const history = ai.history;   // New chat replaces this list, which marks this reply as unwanted.
   const unwanted = () => ai.history !== history;
   bubble('user', question);
@@ -291,6 +310,7 @@ async function ask(question) {
   // Keep a turn only if it was answered, so the model always sees a proper exchange.
   if (reply.settled) ai.history.push(...turn);
   else if (reply.text.trim()) ai.history.push(...turn, { role: 'assistant', content: reply.text });
+  if (spoken && reply.failure && reply.failure !== 'Stopped.') voice.say(reply.failure);
   if (reply.failure || reply.end?.cut_short) bubble('note', reply.failure ?? 'The reply reached its length limit. Ask the model to continue.');
   else if (reply.end?.tokens_per_second) bubble('note', `${reply.end.tokens_per_second.toFixed(1)} tokens per second`);
   await refreshAi();

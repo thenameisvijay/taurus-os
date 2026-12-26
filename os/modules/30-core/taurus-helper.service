@@ -17,7 +17,8 @@ TasksMax=64
 # become the desktop user. An extension that needs more can add a drop-in for this unit.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/home
+# /run/user is where the person's sound system listens, and holds microphone tests in memory.
+ReadWritePaths=/home -/run/user
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

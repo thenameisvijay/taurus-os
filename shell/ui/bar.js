@@ -197,7 +197,10 @@ connector({
     note: d.connected ? 'Connected' : d.paired ? 'Paired' : d.kind || 'New',
     open: ({ run }) => {
       const args = { address: d.address };
-      const connect = () => run(`Connecting to ${d.name}`, () => performNow('bluetooth.connect', args));
+      const connect = () => run(`Connecting to ${d.name}`, async () => {
+        await performNow('bluetooth.connect', args);
+        if (d.kind === 'Sound') await playThrough(d);
+      });
       if (!d.paired) {
         connect();
         return null;
