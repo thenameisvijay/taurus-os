@@ -86,7 +86,7 @@ function openPanel(ext, panel, button) {
   $('panel').replaceChildren(frame);
 }
 
-const views = ['chat', 'models', 'activity', 'panel'];
+const views = ['chat', 'models', 'home', 'activity', 'panel'];
 function show(view) {
   open = null;
   $('panel').replaceChildren();

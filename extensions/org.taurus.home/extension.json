@@ -1,0 +1,171 @@
+{
+  "api": "taurus.extension/v1",
+  "id": "org.taurus.home",
+  "name": "Smart home",
+  "version": "0.1.0",
+  "description": "Plugs and lights on the home network.",
+  "capabilities": [
+    {
+      "name": "home.list",
+      "title": "Smart devices",
+      "description": "List smart plugs and lights, and whether they are on.",
+      "risk": "read",
+      "exec": [
+        "bin/home",
+        "list"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.known",
+      "title": "Known smart devices",
+      "description": "List smart devices without contacting them.",
+      "risk": "read",
+      "ai": false,
+      "exec": [
+        "bin/home",
+        "known"
+      ],
+      "timeout_ms": 10000
+    },
+    {
+      "name": "home.find",
+      "title": "Look for smart devices",
+      "description": "Search the home network for plugs and lights.",
+      "risk": "read",
+      "ai": false,
+      "exec": [
+        "bin/home",
+        "find"
+      ],
+      "timeout_ms": 45000
+    },
+    {
+      "name": "home.switch",
+      "title": "Switch a smart device",
+      "description": "Switch a plug or light on or off.",
+      "risk": "change",
+      "ai": false,
+      "undo": "home.switch",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        },
+        "on": {
+          "type": "boolean",
+          "description": "true for on, false for off"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "switch",
+        "{device}",
+        "{on}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.dim",
+      "title": "Dim a light",
+      "description": "Set a light's brightness.",
+      "risk": "change",
+      "ai": false,
+      "undo": "home.dim",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        },
+        "level": {
+          "type": "integer",
+          "min": 0,
+          "max": 100,
+          "description": "0 is off, 100 is brightest"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "dim",
+        "{device}",
+        "{level}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.rename",
+      "title": "Rename a smart device",
+      "description": "Change what a device is called here.",
+      "risk": "change",
+      "ai": false,
+      "undo": "home.rename",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        },
+        "name": {
+          "type": "string",
+          "max_length": 60,
+          "description": "New name"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "rename",
+        "{device}",
+        "{name}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.forget",
+      "title": "Remove a smart device",
+      "description": "Remove a device from the list.",
+      "risk": "irreversible",
+      "ai": false,
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "forget",
+        "{device}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.account",
+      "title": "Save the TP-Link account",
+      "description": "Save the account that Tapo devices ask for, on this device only.",
+      "risk": "irreversible",
+      "ai": false,
+      "args": {
+        "user": {
+          "type": "string",
+          "max_length": 200,
+          "description": "Email address"
+        },
+        "password": {
+          "type": "string",
+          "max_length": 200,
+          "description": "Password",
+          "secret": true
+        }
+      },
+      "exec": [
+        "bin/home",
+        "account",
+        "{user}"
+      ],
+      "timeout_ms": 30000
+    }
+  ]
+}

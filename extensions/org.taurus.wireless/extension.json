@@ -153,6 +153,19 @@
       "timeout_ms": 30000
     },
     {
+      "name": "bluetooth.known",
+      "title": "Known Bluetooth devices",
+      "description": "List paired and recently seen devices without searching.",
+      "risk": "read",
+      "runs_as": "system",
+      "ai": false,
+      "exec": [
+        "bin/wireless",
+        "bluetooth-known"
+      ],
+      "timeout_ms": 10000
+    },
+    {
       "name": "bluetooth.connect",
       "title": "Connect a Bluetooth device",
       "description": "Connect a device, pairing it first if needed.",

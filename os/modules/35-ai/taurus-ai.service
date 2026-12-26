@@ -15,7 +15,8 @@ Environment=PYTHONUNBUFFERED=1
 
 # The desktop comes first: AI gets a smaller share of a busy processor, a memory limit,
 # and is the first to be stopped if memory runs out.
-CPUWeight=40
+CPUWeight=20
+Nice=10
 MemoryMax=3G
 OOMScoreAdjust=600
 OOMPolicy=continue

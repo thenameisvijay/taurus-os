@@ -1,0 +1,464 @@
+#!/usr/bin/python3
+"""Taurus OS smart home: finds and switches plugs and lights on the home network.
+
+Talks to devices directly, without anybody's cloud. systemd starts it when something asks and
+it stops itself when idle, so it costs nothing in between. taurusd reaches it over a private socket.
+
+To support another make, add a class like Wiz below and list it in MAKES.
+"""
+import asyncio
+import importlib
+import json
+import os
+import pathlib
+import re
+import socket
+import sys
+import time
+
+sys.path.insert(0, os.environ.get("TAURUS_HOME_LIB", "/usr/lib/taurus/home"))
+
+STATE = pathlib.Path(os.environ.get("TAURUS_HOME_STATE", "/var/lib/taurus-home"))
+IDLE = 300
+LOOK = 5      # Seconds to wait for devices to answer.
+QUICK = 4     # Seconds one device may take to answer.
+
+
+class Problem(Exception):
+    pass
+
+
+class Kasa:
+    """TP-Link Kasa and Tapo, through python-kasa. Tapo and newer Kasa devices need the TP-Link account."""
+    make = "TP-Link"
+
+    def __init__(self, home):
+        self.home = home
+
+    def account(self):
+        from kasa import Credentials
+        a = self.home.saved["accounts"].get("tplink")
+        return Credentials(a["user"], a["password"]) if a else None
+
+    async def find(self):
+        import kasa
+        found, locked = [], []
+
+        async def seen(device):
+            try:
+                await device.update()
+                found.append(await self.about(device))
+            except kasa.AuthenticationError:
+                locked.append(device.host)
+            except Exception as e:   # One odd device must not hide the others.
+                print(f"kasa {device.host}: {e!r}", file=sys.stderr)
+            finally:
+                await device.disconnect()
+
+        await kasa.Discover.discover(target=self.home.everyone, on_discovered=seen, discovery_timeout=LOOK, credentials=self.account())
+        if locked:
+            self.home.notes.append(f"{len(locked)} TP-Link device{'s need' if len(locked) > 1 else ' needs'} your TP-Link account. Enter it below.")
+        return found
+
+    async def about(self, device):
+        config = device.config.to_dict_control_credentials(exclude_credentials=True)
+        return {"id": f"kasa-{clean(device.device_id)}", "name": device.alias or device.model, "address": device.host, "config": config,
+                "light": device.device_type.value in ("bulb", "dimmer", "lightstrip"), "dim": self.light(device) is not None}
+
+    @staticmethod
+    def light(device):
+        from kasa import Module
+        light = device.modules.get(Module.Light)
+        return light if light and light.has_feature("brightness") else None
+
+    async def use(self, d, do=None):
+        import kasa
+        config = kasa.DeviceConfig.from_dict(d["config"])
+        config.credentials, config.timeout = self.account(), QUICK
+        try:
+            device = await kasa.Device.connect(config=config)
+        except kasa.AuthenticationError:
+            raise Problem(f"{d['name']} did not accept the TP-Link account.") from None
+        try:
+            if do:
+                await do(device)
+                await device.update()
+            light = self.light(device)
+            return {"on": device.is_on, "level": light.brightness if light else None}
+        except kasa.KasaException as e:
+            raise OSError(str(e)) from e
+        finally:
+            await device.disconnect()
+
+    async def read(self, d):
+        return await self.use(d)
+
+    async def switch(self, d, on):
+        return await self.use(d, lambda x: x.turn_on() if on else x.turn_off())
+
+    async def dim(self, d, level):
+        async def go(x):
+            await self.light(x).set_brightness(level)
+            await x.turn_on()
+        return await self.use(d, go)
+
+
+class Wiz:
+    """WiZ lights and plugs, through pywizlight."""
+    make = "WiZ"
+
+    def __init__(self, home):
+        self.home = home
+
+    async def find(self):
+        from pywizlight import discovery
+        found = []
+        for light in await discovery.discover_lights(broadcast_space=self.home.everyone, wait_time=LOOK):
+            try:
+                kind = await asyncio.wait_for(light.get_bulbtype(), QUICK)
+                plug = kind.bulb_type.name == "SOCKET"
+                found.append({"id": f"wiz-{clean(light.mac)}", "name": "", "address": light.ip, "light": not plug, "dim": bool(kind.features.brightness) and not plug})
+            except Exception as e:
+                print(f"wiz {light.ip}: {e!r}", file=sys.stderr)
+            finally:
+                await light.async_close()
+        return found
+
+    async def use(self, d, do=None):
+        from pywizlight import exceptions, wizlight
+        light = wizlight(d["address"])
+        try:
+            if do:
+                await asyncio.wait_for(do(light), QUICK)
+            state = await asyncio.wait_for(light.updateState(), QUICK)
+            state = state[0] if isinstance(state, list) else state   # A list when there are several lamps in one.
+            if state is None:
+                raise OSError("no state")
+            level = state.get_brightness()
+            return {"on": bool(state.get_state()), "level": round(level / 2.55) if d["dim"] and level is not None else None}
+        except exceptions.WizLightError as e:
+            raise OSError(str(e)) from e
+        finally:
+            await light.async_close()
+
+    async def read(self, d):
+        return await self.use(d)
+
+    async def switch(self, d, on):
+        return await self.use(d, lambda x: x.turn_on() if on else x.turn_off())
+
+    async def dim(self, d, level):
+        from pywizlight import PilotBuilder
+        return await self.use(d, lambda x: x.turn_on(PilotBuilder(brightness=max(1, round(level * 2.55)))))
+
+
+class Web:
+    """Shared by makes with a plain web interface."""
+    def __init__(self, home):
+        self.home = home
+
+    async def ask(self, method, url, body=None):
+        import aiohttp
+        # Their certificates are self-made, so there is nothing to check them against.
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=QUICK)) as web:
+            try:
+                async with web.request(method, url, json=body, ssl=False, allow_redirects=False) as r:
+                    if r.status == 401:
+                        raise Problem("That device is protected by a password. Remove it in the maker's app first.")
+                    if r.status >= 400:
+                        raise OSError(f"{url}: {r.status}")
+                    return json.loads(await r.content.read(200_000))
+            except (aiohttp.ClientError, ValueError) as e:
+                raise OSError(str(e)) from e
+
+
+class Shelly(Web):
+    """Shelly plugs, relays and dimmers of the second generation and later, and simple first ones."""
+    make = "Shelly"
+
+    async def find(self):
+        found = []
+        for address in await self.home.announced("_shelly._tcp.local.", "_http._tcp.local.", only="shelly"):
+            try:
+                info = await self.ask("GET", f"http://{address}/shelly")
+                if info.get("gen", 1) < 2:
+                    if info.get("num_outputs"):
+                        found.append({"id": f"shelly-{clean(info['mac'])}", "name": "", "address": address, "part": None, "light": False, "dim": False})
+                    continue
+                config = await self.ask("GET", f"http://{address}/rpc/Shelly.GetConfig")
+                for part, c in config.items():
+                    kind = part.split(":")[0]
+                    if ":" in part and kind in ("switch", "light"):
+                        found.append({"id": f"shelly-{clean(info['mac'])}-{clean(part)}", "name": c.get("name") or info.get("name") or "",
+                                      "address": address, "part": part, "light": kind == "light", "dim": kind == "light"})
+            except (OSError, Problem, KeyError, AttributeError) as e:
+                print(f"shelly {address}: {e}", file=sys.stderr)
+        return found
+
+    async def read(self, d):
+        if not d["part"]:
+            return {"on": (await self.ask("GET", f"http://{d['address']}/relay/0"))["ison"], "level": None}
+        kind, number = d["part"].split(":")
+        s = await self.ask("GET", f"http://{d['address']}/rpc/{kind.title()}.GetStatus?id={number}")
+        return {"on": s["output"], "level": s.get("brightness")}
+
+    async def change(self, d, **what):
+        if not d["part"]:
+            await self.ask("GET", f"http://{d['address']}/relay/0?turn={'on' if what['on'] else 'off'}")
+        else:
+            kind, number = d["part"].split(":")
+            await self.ask("POST", f"http://{d['address']}/rpc", {"id": 1, "method": f"{kind.title()}.Set", "params": {"id": int(number), **what}})
+        return await self.read(d)
+
+    async def switch(self, d, on):
+        return await self.change(d, on=on)
+
+    async def dim(self, d, level):
+        return await self.change(d, on=True, brightness=level)
+
+
+class Hue(Web):
+    """Philips Hue, through the bridge. Its round button has to be pressed once to let Taurus OS in."""
+    make = "Philips Hue"
+
+    async def find(self):
+        found, keys = [], self.home.saved["accounts"].setdefault("hue", {})
+        for address in await self.home.announced("_hue._tcp.local."):
+            try:
+                bridge = clean((await self.ask("GET", f"https://{address}/api/0/config"))["bridgeid"])
+                if bridge not in keys:
+                    answer = (await self.ask("POST", f"https://{address}/api", {"devicetype": "taurus_os#home"}))[0]
+                    if "success" not in answer:
+                        self.home.notes.append("A Hue bridge was found. Press its round button, then look again within 30 seconds.")
+                        continue
+                    keys[bridge] = answer["success"]["username"]
+                for number, light in (await self.ask("GET", f"https://{address}/api/{keys[bridge]}/lights")).items():
+                    found.append({"id": f"hue-{bridge}-{clean(number)}", "name": light["name"], "address": address, "bridge": bridge, "number": number,
+                                  "light": "plug" not in light["type"].lower(), "dim": "bri" in light["state"]})
+            except (OSError, KeyError, IndexError, TypeError, AttributeError) as e:
+                print(f"hue {address}: {e}", file=sys.stderr)
+        return found
+
+    def url(self, d):
+        return f"https://{d['address']}/api/{self.home.saved['accounts']['hue'].get(d['bridge'], '0')}/lights/{d['number']}"
+
+    async def read(self, d):
+        s = (await self.ask("GET", self.url(d)))["state"]
+        if s.get("reachable") is False:
+            raise OSError("not reachable")
+        return {"on": s["on"], "level": round(s["bri"] / 2.54) if d["dim"] else None}
+
+    async def switch(self, d, on):
+        await self.ask("PUT", self.url(d) + "/state", {"on": on})
+        return await self.read(d)
+
+    async def dim(self, d, level):
+        await self.ask("PUT", self.url(d) + "/state", {"on": True, "bri": max(1, round(level * 2.54))})
+        return await self.read(d)
+
+
+MAKES = {"kasa": Kasa, "wiz": Wiz, "shelly": Shelly, "hue": Hue}
+
+
+def clean(text):
+    return re.sub(r"[^a-z0-9]+", "", str(text).lower())[:60]
+
+
+def tidy(name):
+    """A device names itself, so its name is not trusted to be printable or short."""
+    return " ".join("".join(c for c in str(name) if c.isprintable()).split())[:60]
+
+
+class Home:
+    def __init__(self):
+        self.file, self.everyone, self.notes = STATE / "home.json", os.environ.get("TAURUS_HOME_BROADCAST", "255.255.255.255"), []
+        try:
+            self.saved = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            self.saved = {"devices": {}, "accounts": {}}
+        self.makes = {k: m(self) for k, m in MAKES.items()}
+        self.lock = asyncio.Lock()
+
+    def save(self):
+        new = self.file.with_name("home.json.new")
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(self.saved, f)
+        new.replace(self.file)
+
+    async def announced(self, *services, only=""):
+        """Addresses of devices that announce themselves on the network."""
+        from zeroconf import IPVersion, ServiceBrowser, Zeroconf
+        found, addresses = set(), set()
+
+        class Heard:
+            def add_service(self, _z, kind, name):
+                found.add((kind, name))
+            update_service = add_service
+            remove_service = lambda *_: None
+
+        def listen():
+            z = Zeroconf(ip_version=IPVersion.V4Only)
+            try:
+                ServiceBrowser(z, list(services), Heard())
+                time.sleep(LOOK - 1.5)
+                for kind, name in found:
+                    if only in name.lower() and (info := z.get_service_info(kind, name, 1000)):
+                        addresses.update(info.parsed_addresses(IPVersion.V4Only))
+            finally:
+                z.close()
+
+        await asyncio.to_thread(listen)
+        extra = os.environ.get("TAURUS_HOME_TEST_" + services[0].split(".")[0].strip("_").upper())
+        return sorted(addresses | set(extra.split(",") if extra else ()))
+
+    def get(self, i):
+        d = self.saved["devices"].get(i)
+        if not d:
+            raise Problem("That device is not known. Look for devices again.")
+        return d, self.makes[i.split("-")[0]]
+
+    @staticmethod
+    def load(i):
+        """Loads the library for a device first. From an SD card that takes a while, which must not count as the device's silence."""
+        importlib.import_module({"kasa": "kasa", "wiz": "pywizlight"}.get(i.split("-")[0], "aiohttp"))
+
+    async def careful(self, i, job):
+        """Runs one request to a device; if it moved to another address, finds it again once."""
+        self.get(i)
+        self.load(i)
+        for again in (False, True):
+            d, make = self.get(i)
+            try:
+                return await asyncio.wait_for(job(make, d), QUICK * 3)
+            except (OSError, asyncio.TimeoutError, KeyError, TypeError) as e:
+                print(f"{i}: {e!r}", file=sys.stderr)
+                if again or not await self.search([i.split("-")[0]]) or self.get(i)[0]["address"] == d["address"]:
+                    raise Problem(f"{d['name']} did not answer. Check that it has power and is on the same network.") from None
+
+    async def search(self, kinds):
+        results = await asyncio.gather(*(self.makes[k].find() for k in kinds), return_exceptions=True)
+        count = 0
+        for kind, found in zip(kinds, results):
+            if isinstance(found, BaseException):
+                print(f"{kind}: {found!r}", file=sys.stderr)
+                continue
+            for d in found:
+                count += 1
+                known = self.saved["devices"].get(d["id"], {})
+                name = known.get("own_name") or tidy(d["name"])
+                if not name:
+                    sort = "Light" if d["light"] else "Plug"
+                    taken = {x["name"] for i, x in self.saved["devices"].items() if i != d["id"]}
+                    name = known.get("name") or next(n for n in (f"{sort} {i}" for i in range(1, 500)) if n not in taken)
+                self.saved["devices"][d["id"]] = {**d, "name": name, "make": self.makes[kind].make, **({"own_name": known["own_name"]} if "own_name" in known else {})}
+        self.save()
+        return count
+
+    def shown(self, i, state=None, error=None):
+        d = self.saved["devices"][i]
+        return {"id": i, "name": d["name"], "make": d["make"], "kind": "light" if d["light"] else "plug", "can_dim": d["dim"],
+                "on": state["on"] if state else None, "level": state["level"] if state else None, "reachable": error is None}
+
+    async def list(self):
+        for i in self.saved["devices"]:
+            self.load(i)
+
+        async def one(i):
+            d, make = self.get(i)
+            try:
+                return self.shown(i, await asyncio.wait_for(make.read(d), QUICK))
+            except Exception as e:
+                print(f"{i}: {e!r}", file=sys.stderr)
+                return self.shown(i, error=e)
+        devices = await asyncio.gather(*map(one, self.saved["devices"]))
+        return {"devices": sorted(devices, key=lambda d: d["name"].lower())}
+
+    async def known(self):
+        return {"devices": [self.shown(i) for i in self.saved["devices"]]}
+
+    async def find(self):
+        self.notes = []
+        count = await self.search(list(self.makes))
+        return {"message": " ".join([f"Found {count} device{'' if count == 1 else 's'}.", *self.notes])}
+
+    async def switch(self, device, on):
+        d = self.get(device)[0]
+        before = await self.careful(device, lambda m, x: m.read(x))
+        await self.careful(device, lambda m, x: m.switch(x, on))
+        return {"message": f"{d['name']} is {'on' if on else 'off'}.", "undo": {"device": device, "on": before["on"]}}
+
+    async def dim(self, device, level):
+        d = self.get(device)[0]
+        if not d["dim"]:
+            raise Problem(f"{d['name']} can only be switched on and off.")
+        before = await self.careful(device, lambda m, x: m.read(x))
+        await self.careful(device, lambda m, x: m.dim(x, level) if level else m.switch(x, False))
+        return {"message": f"{d['name']} is at {level}%." if level else f"{d['name']} is off.",
+                "undo": {"device": device, "level": (before["level"] or 100) if before["on"] else 0}}
+
+    async def rename(self, device, name):
+        d, name = self.get(device)[0], tidy(name)
+        if not name:
+            raise Problem("Type a name.")
+        if any(x["name"].lower() == name.lower() for i, x in self.saved["devices"].items() if i != device):
+            raise Problem("Another device already has that name.")
+        before, d["name"], d["own_name"] = d["name"], name, name
+        self.save()
+        return {"message": f"{before} is now called {name}.", "undo": {"device": device, "name": before}}
+
+    async def forget(self, device):
+        d = self.get(device)[0]
+        del self.saved["devices"][device]
+        self.save()
+        return {"message": f"{d['name']} was removed. Looking for devices adds it again."}
+
+    async def account(self, user, password):
+        self.saved["accounts"]["tplink"] = {"user": user, "password": password}
+        self.save()
+        return {"message": "Saved on this device. Now look for devices again."}
+
+
+async def serve(home, listener):
+    last, active = time.monotonic(), 0
+
+    async def answer(reader, writer):
+        nonlocal last, active
+        active += 1
+        try:
+            request = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            what, args = request["do"], request.get("args", {})
+            if what not in ("list", "known", "find", "switch", "dim", "rename", "forget", "account"):
+                raise Problem("Unknown request.")
+            async with home.lock:
+                out = await getattr(home, what)(**args)
+        except Problem as e:
+            out = {"error": str(e)}
+        except Exception as e:
+            print(f"request failed: {e!r}", file=sys.stderr)
+            out = {"error": "The smart home service had a problem. Try again."}
+        try:
+            writer.write(json.dumps(out).encode() + b"\n")
+            await writer.drain()
+            writer.close()
+        except OSError:
+            pass
+        last, active = time.monotonic(), active - 1
+
+    async with await asyncio.start_unix_server(answer, sock=listener):
+        while active or time.monotonic() - last < IDLE:
+            await asyncio.sleep(5)
+
+
+def main():
+    if os.environ.get("LISTEN_FDS") == "1":
+        listener = socket.socket(fileno=3)
+    else:   # By hand, for development.
+        path = sys.argv[1]
+        pathlib.Path(path).unlink(missing_ok=True)
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(path)
+    asyncio.run(serve(Home(), listener))
+
+
+if __name__ == "__main__":
+    main()

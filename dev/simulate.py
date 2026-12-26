@@ -37,18 +37,18 @@ with tempfile.TemporaryDirectory(prefix="taurus-sim-") as tmp:
     step(0)
     # Actions that need the real device use a pretend one. Reading the machine itself stays real.
     shutil.copytree(ROOT / "extensions", sim / "extensions")
-    for ext in ("org.taurus.system", "org.taurus.wireless"):
+    for ext in ("org.taurus.system", "org.taurus.wireless", "org.taurus.sound", "org.taurus.home"):
         path = sim / "extensions" / ext / "extension.json"
         m = json.loads(path.read_text())
         for c in m["capabilities"]:
-            if c.get("runs_as") == "system" or c["name"] in ("network.status", "region.status"):
+            if c.get("runs_as") == "system" or ext in ("org.taurus.sound", "org.taurus.home") or c["name"] in ("network.status", "region.status"):
                 c.pop("runs_as", None)
                 c["exec"] = [str(ROOT / "dev/pretend-device"), c["name"], *[a for a in c["exec"] if a.startswith("{")]]
         path.write_text(json.dumps(m))
     (sim / "etc").mkdir(exist_ok=True)
     (sim / "etc/localtime").symlink_to("/usr/share/zoneinfo/Europe/London")
     put("taurus.json", json.dumps({"ui_dir": str(ROOT / "shell/ui"), "state_dir": tmp, "ai_socket": str(sim / "ai.sock"), "extension_dirs": [str(sim / "extensions"), *sys.argv[1:]]}))
-    ai = subprocess.Popen([sys.executable, str(ROOT / "dev/pretend-ai"), str(sim / "ai.sock")])
+    ai = subprocess.Popen([sys.executable, str(ROOT / "dev/pretend-ai"), str(sim / "ai.sock")], env={**os.environ, "TAURUS_AI_STATE": tmp})
     p = subprocess.Popen([str(core / "target/debug/taurusd"), str(sim / "taurus.json")], env={**os.environ, "TAURUS_SYSROOT": tmp})
     try:
         t = 0

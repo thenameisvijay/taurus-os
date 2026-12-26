@@ -3,7 +3,9 @@
 
 The system service is unprivileged and never starts user programs; this does.
 """
+import json
 import subprocess
+import threading
 import urllib.request
 
 import gi
@@ -15,6 +17,49 @@ from gi.repository import GLib, Gtk, WebKit  # noqa: E402
 URL = "http://127.0.0.1:7070/"
 # Fixed list: the page can name an action, never a command.
 ACTIONS = {"terminal": ["foot"]}
+# Joins the page to the voice helper. It runs in a separate script world and only in the main page,
+# so panels, which are extensions' pages, can neither listen nor speak.
+WORLD = "taurus-voice"
+BRIDGE = """addEventListener('taurus-voice-order', (e) => {
+  if (typeof e.detail === 'string') window.webkit.messageHandlers.voice.postMessage(e.detail);
+});"""
+
+
+class Voice:
+    """The program that listens and speaks. Started when the page first asks for it."""
+
+    def __init__(self, view):
+        self.view, self.process, self.failures = view, None, 0
+
+    def order(self, _manager, value):
+        if self.process is None or self.process.poll() is not None:
+            if self.failures >= 3:
+                return
+            try:
+                # Gentle on the processor: what is on the screen comes first.
+                self.process = subprocess.Popen(["nice", "-n", "5", "taurus-voice"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+            except OSError:
+                self.failures = 3
+                return self.tell('{"error": "Voice is not installed."}')
+            threading.Thread(target=self.follow, args=(self.process,), daemon=True).start()
+        try:
+            self.process.stdin.write(value.to_string().replace("\n", " ") + "\n")
+        except OSError:
+            pass   # It has just ended; `follow` reports that.
+
+    def follow(self, process):
+        for line in process.stdout:
+            GLib.idle_add(self.tell, line)
+        self.failures += 1
+        GLib.idle_add(self.tell, '{"state": "gone"}')
+
+    def tell(self, line):
+        try:
+            text = json.dumps(json.dumps(json.loads(line)))   # Checked, then written as a script string.
+        except ValueError:
+            return False
+        self.view.evaluate_javascript(f"dispatchEvent(new CustomEvent('taurus-voice-event', {{ detail: {text} }}))", -1, None, None, None, None)
+        return False
 
 
 def on_message(_manager, value):
@@ -38,6 +83,11 @@ def activate(app):
     manager.connect("script-message-received::taurus", on_message)
     manager.register_script_message_handler("taurus", None)
     view = WebKit.WebView(user_content_manager=manager)
+    voice = Voice(view)
+    manager.connect("script-message-received::voice", voice.order)
+    manager.register_script_message_handler("voice", WORLD)
+    manager.add_script(WebKit.UserScript.new_for_world(
+        BRIDGE, WebKit.UserContentInjectedFrames.TOP_FRAME, WebKit.UserScriptInjectionTime.START, WORLD, None, None))
     view.connect("decide-policy", on_policy)
     view.connect("context-menu", lambda *_: True)
     view.connect("web-process-terminated", lambda v, _reason: v.reload())

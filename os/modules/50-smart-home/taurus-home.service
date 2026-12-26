@@ -1,0 +1,27 @@
+[Unit]
+Description=Taurus OS smart home service
+Requires=taurus-home.socket
+
+[Service]
+ExecStart=/usr/bin/taurus-home
+User=taurus-home
+StateDirectory=taurus-home
+StateDirectoryMode=0700
+Environment=PYTHONUNBUFFERED=1
+MemoryMax=200M
+TasksMax=64
+Nice=5
+
+# Home network only: it can reach neither the internet nor this device's own services.
+IPAddressDeny=any
+IPAddressAllow=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 224.0.0.0/4 255.255.255.255
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=

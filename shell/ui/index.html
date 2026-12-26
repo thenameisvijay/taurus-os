@@ -17,6 +17,10 @@
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5V12M7 6.6a7.5 7.5 0 1 0 10 0"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0M6.2 13a8.4 8.4 0 0 1 11.6 0M9.3 16.4a3.9 3.9 0 0 1 5.4 0"/><circle cx="12" cy="19" r=".8"/></symbol>
   <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 8l10 8-5 4.5v-17L17 8 7 16"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4zM12 17v-4M9.5 14.5a3.5 3.5 0 0 1 5 0"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
   <symbol id="i-off" viewBox="0 0 24 24"><path d="M4 4l16 16"/></symbol>
 </svg>
 <nav id="dock" aria-label="Apps">
@@ -24,6 +28,7 @@
     <p id="brand" aria-hidden="true">T<span class="label">aurus OS</span></p>
     <button data-view="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><span class="label">Chat</span></button>
     <button data-view="models"><svg class="icon" aria-hidden="true"><use href="#i-models"/></svg><span class="label">Models</span></button>
+    <button data-view="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="label">Smart home</span></button>
     <button data-view="activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span class="label">Activity</span></button>
     <button id="terminal"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span class="label">Terminal</span></button>
     <div id="panels"></div>
@@ -52,10 +57,34 @@
 </nav>
 <header id="bar">
   <span id="status" role="status"></span>
+  <button id="micbutton" class="quick" hidden><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg><span id="micwords"></span></button>
+  <button id="soundbutton" class="quick" popovertarget="soundpanel" aria-label="Sound"><svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg></button>
   <button id="wifibutton" class="quick" popovertarget="wifipanel" aria-label="Wi-Fi"><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg></button>
   <button id="btbutton" class="quick" popovertarget="btpanel" aria-label="Bluetooth"><svg class="icon" aria-hidden="true"><use href="#i-bluetooth"/></svg></button>
   <button id="clock" class="quick" popovertarget="clockpanel"></button>
 </header>
+<div id="soundpanel" class="popover" popover aria-label="Sound">
+  <h2>Sound</h2>
+  <p class="say" role="status"></p>
+  <section id="speaker" hidden>
+    <h3>Speaker</h3>
+    <ul></ul>
+    <div class="level"><input type="range" min="0" max="100" step="5" aria-label="Speaker volume"><output></output></div>
+    <div class="choices"><button class="plain mute"></button><button class="plain test">Play a test sound</button></div>
+  </section>
+  <section id="mic" hidden>
+    <h3>Microphone</h3>
+    <ul></ul>
+    <div class="level"><input type="range" min="0" max="100" step="5" aria-label="Microphone volume"><output></output></div>
+    <div class="choices"><button class="plain mute"></button><button class="plain test">Record and play back</button></div>
+  </section>
+  <section id="voicepart" hidden>
+    <h3>Voice</h3>
+    <div class="head setting"><span id="wakelabel">Listen for “Hey Taurus”</span><button role="switch" class="switch" id="wake" aria-labelledby="wakelabel"></button></div>
+    <div class="head setting"><label for="voicename">Speaking voice</label><select id="voicename"><option value="joe">Joe</option><option value="norman">Norman</option><option value="john">John</option></select></div>
+    <p class="hint">Sound is understood on this device and never saved. Listening through Bluetooth headphones makes music sound like a phone call.</p>
+  </section>
+</div>
 <div id="wifipanel" class="popover" popover aria-label="Wi-Fi">
   <div class="head"><h2>Wi-Fi</h2><button role="switch" class="switch" id="wifiswitch" aria-label="Wi-Fi"></button></div>
   <p class="say" role="status"></p>
@@ -96,11 +125,40 @@
     <div id="core"><canvas id="corecanvas" aria-hidden="true"></canvas><div id="corewords" aria-hidden="true"><span id="corestate"></span><span id="corenote"></span></div></div>
   </section>
   <section id="models" hidden>
+    <div id="modelside">
     <h2 class="title">Models</h2>
     <p id="engine" class="lead"></p>
     <p id="aierror" role="alert" hidden></p>
     <ul id="list" class="rows"></ul>
     <p id="space" class="lead"></p>
+    </div>
+    <aside id="agents" aria-labelledby="agentstitle">
+      <div class="head"><h2 class="title" id="agentstitle">Agents</h2><button class="plain" id="newagent">New agent</button></div>
+      <p class="lead">You direct the master agent. It splits the work between your agents, and every change still asks you first.</p>
+      <p id="agenterror" role="alert" hidden></p>
+      <div id="master">
+        <div class="head"><h3>Master agent</h3><span id="masterstate" role="status"></span></div>
+        <form id="mission">
+          <textarea id="goal" rows="2" maxlength="2000" aria-label="Task for the master agent" placeholder="What should your agents do?"></textarea>
+          <button class="action" id="makeplan">Make a plan</button>
+        </form>
+        <p id="goaltext" hidden></p>
+        <ol id="steps" hidden></ol>
+        <p id="report" hidden></p>
+        <div id="missionkeys" class="choices" hidden></div>
+      </div>
+      <ul id="agentlist" class="rows"></ul>
+    </aside>
+  </section>
+  <section id="home" hidden>
+    <div class="head"><h2 class="title">Smart home</h2><button class="action" id="findhome">Look for devices</button></div>
+    <p class="lead">Plugs and lights on your network. Say “Hey Taurus, turn off the lamp”, or type it in Chat.</p>
+    <p id="homesay" role="status"></p>
+    <ul id="homelist" class="rows"></ul>
+    <details><summary>Tapo or newer Kasa devices</summary>
+      <p class="about">They only answer to the TP-Link account they were set up with. It stays on this device.</p>
+      <form id="tplink"><input id="tpuser" type="email" placeholder="Email" aria-label="TP-Link email" autocomplete="off" required><input id="tppass" type="password" placeholder="Password" aria-label="TP-Link password" autocomplete="off" required><button class="plain">Save</button></form>
+    </details>
   </section>
   <section id="activity" hidden>
     <h2 class="title">Activity</h2>
@@ -111,6 +169,21 @@
   </section>
   <section id="panel" hidden></section>
 </main>
+<dialog id="agentedit" aria-labelledby="edittitle">
+  <h2 id="edittitle"></h2>
+  <form id="editform">
+    <div id="draftpart">
+      <label for="draftwish">Describe the agent you need</label>
+      <textarea id="draftwish" rows="2" maxlength="2000" placeholder="Someone who keeps my Downloads folder tidy"></textarea>
+      <button class="plain" id="draft" type="button">Fill in with AI</button>
+    </div>
+    <label for="editname">Name</label><input id="editname" maxlength="40" required autocomplete="off">
+    <label for="editjob">What it does</label><textarea id="editjob" rows="3" maxlength="400" required></textarea>
+    <fieldset><legend>What it may use</legend><div id="editactions"></div></fieldset>
+    <p id="editnote" role="status"></p>
+    <div class="actions"><button class="plain" id="editcancel" type="button">Cancel</button><button class="action" id="editsave">Save</button></div>
+  </form>
+</dialog>
 <dialog id="approval" aria-labelledby="apptitle" aria-describedby="appwhy">
   <p id="appwho"></p>
   <h2 id="apptitle"></h2>
@@ -121,7 +194,12 @@
 <script src="/app.js"></script>
 <script src="/core.js"></script>
 <script src="/actions.js"></script>
+<script src="/commands.js"></script>
+<script src="/voice.js"></script>
 <script src="/ai.js"></script>
+<script src="/agents.js"></script>
 <script src="/bar.js"></script>
+<script src="/sound.js"></script>
+<script src="/home.js"></script>
 </body>
 </html>

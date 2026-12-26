@@ -68,6 +68,71 @@ class Messages(unittest.TestCase):
             ai.check_actions({"actions": [{"name": "rm -rf", "description": ""}]})
 
 
+class AgentList(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        before, ai.STATE = ai.STATE, pathlib.Path(self.tmp.name)
+        self.addCleanup(setattr, ai, "STATE", before)
+
+    def test_created_agents_survive_a_restart(self):
+        agents = ai.Agents()
+        agents.save({"name": "Night Watch!", "job": "Checks the heat.", "actions": ["system.status", "system.status"]})
+        agents.delete("writer")
+        again = ai.Agents()
+        self.assertEqual(again.get("night-watch")["actions"], ["system.status"])
+        with self.assertRaises(ai.Problem):
+            again.get("writer")
+
+    def test_refuses_bad_or_confusing_agents(self):
+        agents = ai.Agents()
+        good = {"name": "Helper", "job": "Helps.", "actions": []}
+        for change in ({"name": ""}, {"name": "files AGENT"}, {"name": "Master agent"}, {"job": "x" * 401}, {"actions": ["rm -rf"]},
+                       {"actions": [{}]}, {"name": "a\u202eb"}, {"enabled": 1}, {"id": "nobody"}, {"id": 3}):
+            with self.assertRaises(ai.Problem, msg=change):
+                agents.save({**good, **change})
+        for i in range(ai.MAX_AGENTS - len(ai.FIRST_AGENTS)):
+            agents.save({**good, "name": f"Helper {i}"})
+        with self.assertRaises(ai.Problem):
+            agents.save(good)
+
+    def test_a_damaged_list_is_kept_aside(self):
+        (ai.STATE / "agents.json").write_text("{oops")
+        self.assertEqual(len(ai.Agents().describe()), len(ai.FIRST_AGENTS))
+        self.assertTrue((ai.STATE / "agents.json.damaged").exists())
+
+    def test_plan_only_uses_agents_that_are_on(self):
+        engine, sent = ai.Engine.__new__(ai.Engine), []
+        agents = [{**a, "enabled": a["id"] != "files"} for a in ai.FIRST_AGENTS]
+        def constrained(prompt, text, limits, read, send):
+            self.assertNotIn("Files agent", prompt + limits["grammar"])
+            return read("Is it hot? => System agent\nand then say hi => Writer agent")
+        engine.constrained = constrained
+        engine.plan("Is it hot?\nand then say hi", agents, sent.append)
+        self.assertEqual(sent, [{"plan": [{"agent": "system", "task": "Is it hot?"}, {"agent": "writer", "task": "Say hi"}]}])
+        with self.assertRaises(ai.Problem):
+            engine.plan("x", [{**a, "enabled": False} for a in agents], sent.append)
+
+    def test_plan_grammar_holds_the_request_and_quotes_it(self):
+        g = ai.plan_grammar('say "a\\b" now', ai.FIRST_AGENTS[:1])
+        self.assertEqual(g.splitlines()[3:], [r'''w0 ::= "say" ( " " | end "\n" ) w1''', r'''w1 ::= "\"a\\b\"" ( " " | end "\n" ) w2''', 'w2 ::= "now" end'])
+        for bad in ("say it", "say it => Nobody", "and => System agent"):
+            with self.assertRaises(ValueError):
+                ai.read_plan(bad, ai.FIRST_AGENTS)
+
+    def test_an_agent_is_only_offered_its_own_actions(self):
+        offered = []
+        handler = ai.Handler.__new__(ai.Handler)
+        handler.agents = ai.Agents()
+        handler.engine = type("E", (), {"chat": lambda self, m, a, send, prompt="": offered.append([x["name"] for x in a])})()
+        body = {"messages": [{"role": "user", "content": "hi"}],
+                "actions": [{"name": n, "description": "", "args": {}} for n in ("system.status", "system.restart")]}
+        handler.chat({**body, "agent": "system"})
+        self.assertEqual(offered, [["system.status"]])
+        with self.assertRaises(ai.Problem):
+            handler.chat({**body, "agent": "nobody"})
+
+
 class Leaving(unittest.TestCase):
     """The engine must stop as soon as the reader leaves, even before the first word."""
 

@@ -4,7 +4,8 @@
     ---- versioned local API, /v1 ----
     taurusd             checks every request, applies risk rules, runs capabilities
     taurus-helper       runs approved actions, by name only
-    ---- private socket ----
+    ---- private sockets ----
+    taurus-home         plugs and lights; reaches the home network only
     taurus-ai           downloads models, runs the engine, answers chats
     llama-server      the model itself; reachable only by taurus-ai
     Linux             scheduling, memory, drivers, isolation
@@ -44,13 +45,46 @@ Small models do make mistakes: they may suggest the wrong action or describe a r
 - Chats stay on the device and are not saved. Closing or reloading the desktop clears them.
 - Only models marked `actions` in the catalog are offered capabilities. In our tests the 0.5B model chose wrongly too often, so it is chat only.
 - The engine is a separate process, so a crash ends one reply, not the desktop. The model in use restarts with the system.
-- AI gets a smaller share of a busy processor, at most 3 GB of memory, and is stopped first if memory runs out.
+- Plain orders skip the model entirely, and agents get shorter instructions than Chat, which the engine reuses between steps: reading text is the largest cost. While the AI works, the moving picture draws at most 8 times a second.
+- AI gets a smaller share of a busy processor and gives way to everything else. A hard limit was not used, as it only makes agents slower. It has at most 3 GB of memory and is stopped first if memory runs out.
+
+## Agents
+
+An agent is a name, a job and a list of allowed actions, stored by the AI service in `/var/lib/taurus-ai/agents.json`. All agents are the same loaded model with different instructions, so they work one after another and need no extra memory.
+
+- The person is in charge. The master agent only proposes a plan, which the person edits and starts. It cannot act by itself.
+- While planning, a grammar limits the model to repeating the request word for word and naming an agent after each part. Left to write tasks itself, the 1.5B model dropped parts of a request and added work nobody asked for.
+- An agent's action list can only narrow what the AI may do. Its suggestions go through the same steps as any other: `taurusd` checks them, a change waits for approval, and Activity names the agent (`agent:<id>`).
+- A step that is refused or fails stops the plan until the person chooses to retry, skip or stop. Pause takes effect before the next model reply or action.
+- The closing report is written by the desktop. A model-written one described a refused step as done.
+- Plans run in the desktop page and are not saved. Agents do not run on a schedule.
+
+## Sound
+
+PipeWire and WirePlumber run in the person's own session. The `org.taurus.sound` extension runs as that person through `taurus-helper`, which sets `XDG_RUNTIME_DIR` so it can reach them. Microphone tests are recorded in memory and deleted at once. The AI may change the volume and mute the speaker, but has no access to the microphone.
+
+## Voice
+
+`taurus-voice` is started by the desktop in the person's own session and uses whichever microphone and speaker PipeWire has chosen. It has no network port: it exchanges lines of JSON with `taurus-shell`, which passes them to the main page through a separate script world. Panels cannot reach it.
+
+- Listening has two stages. A small, eager model notices something like the name; the speech recogniser then has to read the name at the start of the sentence. With 15 synthetic voices the name was accepted about 9 times in 10, and none of 225 similar-sounding sentences got through. The name alone, without "Hey", is missed most often.
+- In a quiet room the wake model rests too. Sound is kept in memory only until it is understood.
+- It does not listen while it speaks, so it cannot be interrupted by voice; the microphone button stops it.
+- Plain orders are matched by `shell/ui/commands.js`, without AI. If a name fits several devices it asks. They come from the person, so they count as pressing the matching control: they run at once, are logged, and can be undone. Anyone in the room can give them, so nothing irreversible is among them.
+- Anything else goes to the AI. Its suggested changes are read out and can be approved with "yes". What cannot be undone must be confirmed on the screen.
+- While a Bluetooth headset's microphone is in use, the headset plays at phone-call quality. This is how Bluetooth works. Switching the wake word off restores full quality; the microphone button still works.
+- In a test of 150 plain orders with synthetic voices, the larger Moonshine model led to the right action about 9 times in 10 and never to a wrong one; the smallest model was clearly worse. When a device name is not clear, Taurus asks “Did you mean …?” before acting.
+- The voice models take about 400 MB of memory while the desktop runs.
+
+## Smart home
+
+`taurus-home` starts when first needed and ends after five idle minutes. systemd limits it to private network addresses, so it reaches neither the internet nor other services on this device. Devices are controlled directly, without their makers' clouds. Tapo and newer Kasa devices check the TP-Link account they were set up with; it is stored in `/var/lib/taurus-home`, readable only by that service. The AI may see the list of devices but cannot switch them itself.
 
 ## Wi-Fi, Bluetooth and the clock
 
 - The clock is the system clock, which Raspberry Pi OS sets from the internet. The time zone comes from the country the user picks, using tables on the device; no location service is contacted.
 - Raspberry Pi OS blocks Wi-Fi until a country is chosen, so the Wi-Fi panel asks for it first. `taurus-country@.service` applies it, because the helper may not change boot files or radio settings.
-- Bluetooth pairing uses the method without codes. Devices that insist on one cannot be paired from the desktop yet. There is no sound system yet, so headphones and speakers may pair but will not play.
+- Bluetooth pairing uses the method without codes. Devices that insist on one cannot be paired from the desktop yet. Speakers and headphones need the sound system below to be running: it is what tells Bluetooth that this device can play to them.
 
 ## Desktop look
 

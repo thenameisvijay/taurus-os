@@ -111,7 +111,10 @@ fn run(ext: &Extension, cap: &Capability, argv: Vec<String>, input: &str, user: 
         ext.dir.join(&argv[0]).display().to_string(),
     ];
     full.extend_from_slice(&argv[1..]);
-    runner::run(&ext.dir, &[("TAURUS_SYSROOT", "/"), ("HOME", &user.home)], &full, input, timeout)
+    // Where the person's own services listen, such as sound.
+    let session = format!("/run/user/{}", user.uid);
+    let env = [("TAURUS_SYSROOT", "/"), ("HOME", user.home.as_str()), ("XDG_RUNTIME_DIR", session.as_str())];
+    runner::run(&ext.dir, &env, &full, input, timeout)
 }
 
 struct Account {

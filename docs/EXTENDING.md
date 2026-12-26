@@ -32,7 +32,7 @@ An extension is a directory whose name matches its id. Put it in `/etc/taurus/ex
 - `title`: shown when asking for approval. Required unless `risk` is `read`.
 - `undo`: required for `change`. Names the capability, in the same extension, that reverses it. To make an undo possible, print `{"message": "What was done.", "undo": {arguments for that capability}}`.
 - `runs_as`: `service` (default, cannot change anything), `user` (the desktop user, for their files) or `system` (root, without network or most special powers).
-- `ai`: set to `false` to keep the AI from suggesting it.
+- `ai`: set to `false` to keep the AI from suggesting it. Otherwise it also appears, by its `title`, in the list of things an agent may use.
 - For a password, add `"secret": true` to a string argument and set `ai` to `false`. The program reads it as JSON from its standard input. It is never logged or shown. Never print it, not even inside `undo`.
 - To explain a failure, print `{"error": "Reason in plain words."}` and exit with a non-zero status.
 - `args` types: `string` (`max_length`, `one_of`), `integer` (`min`, `max`), `boolean`. All are required.

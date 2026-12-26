@@ -7,6 +7,8 @@ file = root / "taurus-sim/device.json"
 s = json.loads(file.read_text()) if file.exists() else {
     "wifi": True, "bluetooth": True, "country": None, "zone": "Europe/London", "on": None, "saved": ["Library"],
     "device": None, "paired": ["AA:00"]}
+s.setdefault("sound", {"outputs": [["hdmi", "HDMI screen", 70, False]], "inputs": [["usb", "USB microphone", 60, False]], "output": "hdmi", "input": "usb"})
+s.setdefault("home", [])
 name, args = sys.argv[1], sys.argv[2:]
 NETWORKS = [("Home", 88, True), ("Library", 61, False), ("Neighbour with a rather long network name", 34, True)]
 DEVICES = [("AA:00", "Desk keyboard", "Keyboard"), ("AA:01", "Travel mouse", "Mouse"), ("AA:02", "Headphones", "Sound")]
@@ -48,19 +50,65 @@ elif name == "wifi.disconnect":
 elif name == "wifi.forget":
     s["saved"].remove(args[0])
     s["on"] = None if s["on"] == args[0] else s["on"]
-elif name == "bluetooth.list":
-    time.sleep(1)
+elif name in ("bluetooth.list", "bluetooth.known"):
+    time.sleep(1 if name == "bluetooth.list" else 0)
     out = {"devices": [{"address": a, "name": n, "kind": k, "paired": a in s["paired"], "connected": a == s["device"], "signal": -50} for a, n, k in DEVICES]}
 elif name == "bluetooth.connect":
     s["device"] = args[0]
+    if args[0] == "AA:02" and all(o[0] != "bt" for o in s["sound"]["outputs"]):
+        s["sound"]["outputs"].append(["bt", "Headphones", 50, False])
     s["paired"] = sorted({*s["paired"], args[0]})
     out = {"message": "Connected.", "undo": {"address": args[0]}}
 elif name == "bluetooth.disconnect":
     s["device"] = None
+    s["sound"].update(outputs=[o for o in s["sound"]["outputs"] if o[0] != "bt"], output="hdmi")
     out = {"message": "Disconnected.", "undo": {"address": args[0]}}
 elif name == "bluetooth.forget":
     s["paired"].remove(args[0])
     s["device"] = None
+elif name in ("home.list", "home.known"):
+    out = {"devices": s["home"]}
+elif name == "home.find":
+    time.sleep(1)
+    s["home"] = s["home"] or [
+        {"id": "a", "name": "Living room lamp", "make": "WiZ", "kind": "light", "can_dim": True, "on": True, "level": 80, "reachable": True},
+        {"id": "b", "name": "Kitchen plug", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": False, "level": None, "reachable": True}]
+    out = {"message": f"Found {len(s['home'])} devices."}
+elif name.startswith("home.") and name != "home.account":
+    d = next(d for d in s["home"] if d["id"] == args[0])
+    out = {"message": f"{d['name']} is changed."}
+    if name == "home.switch":
+        out["undo"] = {"device": d["id"], "on": d["on"]}
+        d["on"] = args[1] == "true"
+        out["message"] = f"{d['name']} is {'on' if d['on'] else 'off'}."
+    elif name == "home.dim":
+        out["undo"] = {"device": d["id"], "level": d["level"] if d["on"] else 0}
+        d.update(on=args[1] != "0", level=int(args[1]) or d["level"])
+        out["message"] = f"{d['name']} is at {args[1]}%."
+    elif name == "home.rename":
+        out["undo"] = {"device": d["id"], "name": d["name"]}
+        d["name"] = args[1]
+    else:
+        s["home"].remove(d)
+elif name == "sound.status":
+    out = {k: [{"id": i, "name": n, "bluetooth": "AA:02" if i == "bt" else None, "current": i == s["sound"][k[:-1]], "volume": v, "muted": m}
+               for i, n, v, m in s["sound"][k]] for k in ("outputs", "inputs")}
+elif name in ("sound.output", "sound.input"):
+    key = name.split(".")[1]
+    out = {"message": "Switched.", "undo": {"device": s["sound"][key]}}
+    s["sound"][key] = args[0]
+elif name.startswith("sound.test"):
+    time.sleep(2)
+    out = {"message": "This is a simulator, so nothing was played or recorded."}
+elif name.startswith("sound."):
+    key = "input" if "mic-" in name else "output"
+    device = next(d for d in s["sound"][key + "s"] if d[0] == s["sound"][key])
+    if name.endswith("volume"):
+        out = {"message": f"{device[1]} is now at {args[0]}%.", "undo": {"level": device[2]}}
+        device[2:] = [int(args[0]), False]
+    else:
+        out = {"message": f"{device[1]} is {'muted' if args[0] == 'true' else 'no longer muted'}.", "undo": {"on": device[3]}}
+        device[3] = args[0] == "true"
 elif name == "region.status":
     out = {"country": s["country"], "zone": s["zone"], "countries": [{"code": c, "name": n, "zones": z} for c, n, z in ZONES]}
 elif name in ("region.set", "system.set-timezone"):
