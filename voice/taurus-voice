@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Taurus OS voice: waits for "Hey Taurus", turns speech into text and text into speech.
+"""Taurus OS voice: waits for "Hey Taurus", or a name the person chose, turns speech into text and text into speech.
 
 Started by the desktop, in the person's own session, so it uses whichever microphone and speaker
 PipeWire has chosen, headphones included. Everything happens on this device. Sound is held in
@@ -9,9 +9,12 @@ Talks to the desktop in lines of JSON.
   In:   {"wake": true}      listen for the wake word, or stop
         {"listen": true}    listen for one sentence now, after anything still being said
         {"say": "text"}     speak, in turn;  {"hush": true} stops speaking and listening
-        {"voice": "joe"}
+        {"voice": "bella"}
+        {"name": "Computer"}   what it answers to; "" for Taurus
   Out:  {"state": "off" | "waiting" | "listening" | "understanding" | "speaking"}
         {"heard": "text"}   {"nothing": true}   {"woke": true}   {"error": "text"}
+        {"named": "Computer", "greeting": true}   greeting: only after "Hey" or "Hi", as it is short
+        {"unnamed": "why the name cannot be used"}
 """
 import collections
 import difflib
@@ -35,9 +38,8 @@ BEFORE = 1.6          # Seconds kept from before the wake word was noticed.
 PATIENCE = 6.0        # How long to wait for someone to start talking.
 SILENCE = 0.8         # A pause this long ends a sentence.
 LONGEST = 15.0
-VOICES = {"joe": "en_US-joe-medium", "john": "en_US-john-medium", "norman": "en_US-norman-medium"}
-# Calm and a little low, like a ship's computer that has seen worse.
-PITCH, SPEED = 0.94, 1.04
+# Speaker in the voice model, pitch, speed. The warrior is an original character, not one from a film or game.
+VOICES = {"bella": (1, 1.0, 0.95), "nicole": (2, 1.0, 1.0), "warrior": (10, 0.84, 1.08)}
 
 # Sounds as in the CMU dictionary. Eager on purpose: `after_name` then checks every match.
 WAKE = ["HH EY1 T AO1 R AH0 S @GREETING", "HH AY1 T AO1 R AH0 S @GREETING", "T AO1 R AH0 S @NAME"]
@@ -71,6 +73,136 @@ def after_name(text, greeted=False):
             if max(difflib.SequenceMatcher(None, said, c).ratio() for c in CALLS) >= ALIKE:
                 return text[spans[n - 1].end():].strip(" ,.!?;:-")
     return None
+
+
+# eSpeak's sounds, written the way the wake model knows them. Longest first.
+SOUNDS = dict(pair.split("=") for pair in (
+    "aɪə=AY AH|aɪɚ=AY ER|tʃ=CH|dʒ=JH|eɪ=EY|aɪ=AY|aʊ=AW|oʊ=OW|əʊ=OW|ɔɪ=OY|ɑː=AA|ɔː=AO|iː=IY|uː=UW|ɜː=ER|oː=AO|əl=AH L|ɪɹ=IH R|"
+    "æ=AE|ʌ=AH|ə=AH|ɐ=AH|ɚ=ER|ɝ=ER|ɛ=EH|e=EH|ɪ=IH|ᵻ=IH|i=IY|ʊ=UH|u=UW|ɔ=AO|ɑ=AA|a=AE|ɒ=AA|o=OW|"
+    "b=B|d=D|ð=DH|f=F|ɡ=G|g=G|h=HH|k=K|x=K|l=L|ɫ=L|m=M|n=N|ŋ=NG|p=P|ɹ=R|r=R|s=S|ʃ=SH|t=T|ɾ=T|θ=TH|v=V|w=W|j=Y|z=Z|ʒ=ZH").split("|"))
+SOUND = re.compile("[ˈˌ]|" + "|".join(sorted(SOUNDS, key=len, reverse=True)))
+VOWELS = {"AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW"}
+KIN = [set(k.split()) for k in ("P B", "T D", "K G", "F V TH DH", "S Z SH ZH", "CH JH SH", "M N NG", "L R W", "ER R",
+                              "IY IH EY", "EH AE IH EY AH", "AH ER AA AO UH", "OW AO UH UW", "AY AA AH", "AW AA AO OW", "OY AO OW")]
+
+
+def sounds(words):
+    """How each word is said: a list of sounds for each, with 1 on the stressed vowels."""
+    out = subprocess.run(["espeak-ng", "-q", "--ipa", "-v", "en-us"], input="\n\n".join(w.lower() + "." for w in words), capture_output=True, text=True, timeout=10, check=True).stdout
+    said = []
+    for line in filter(str.strip, out.splitlines()):
+        word, stress = [], "0"
+        for m in SOUND.findall(line):
+            if m in "ˈˌ":
+                stress = "1" if m == "ˈ" else "2"
+                continue
+            for s in SOUNDS[m].split():
+                word.append(s + stress if s in VOWELS else s)
+                stress = "0" if s in VOWELS else stress
+        said.append(word)
+    if len(said) != len(words):
+        raise ValueError("eSpeak answered in an unexpected way")
+    return said
+
+
+def unlike(heard, name, skip=0):
+    """How far what was heard is from the name: 0 is the same, 1 is nothing alike. Up to `skip` sounds before it are free."""
+    def swap(x, y):
+        if x == y:
+            return 0
+        if any(x in k and y in k for k in KIN):
+            return 0.3 if x in VOWELS else 0.5
+        return 0.7 if x in VOWELS and y in VOWELS else 1
+    row = list(range(len(name) + 1))
+    for i, x in enumerate(heard, 1):
+        last, row[0] = row[0], max(0, i - skip)
+        for j, y in enumerate(name, 1):
+            last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + swap(x, y))
+    return row[-1] / len(name)
+
+
+GREETING = re.compile(r"^\W*(?:hey|hay|hi|high|okay|ok|hello)\b\W*", re.I)
+NEAR = 0.24           # How unlike the chosen name the recogniser's words may sound.
+
+
+class Name:
+    """What it answers to. Taurus has rules of its own above; any other name is compared by its sounds."""
+
+    def __init__(self, text=""):
+        text = GREETING.sub("", " ".join(text.split())) if isinstance(text, str) else ""
+        self.text, self.said, self.greeting = text or "Taurus", None, False
+        self.keywords = WAKE
+        if self.text.lower() == "taurus":
+            return
+        if not re.fullmatch(r"[A-Za-z][A-Za-z' -]{1,29}", text) or len(re.findall(r"[A-Za-z']+", text)) > 3:
+            raise ValueError("Use one to three words, with English letters only.")
+        said = [s for w in sounds(re.findall(r"[A-Za-z']+", text)) for s in w]
+        self.said = [s.rstrip("012") for s in said]
+        beats = sum(s in VOWELS for s in self.said)
+        if len(self.said) < 2 or not beats:
+            raise ValueError("That is too short to hear reliably. Try a longer name.")
+        # A short name alone turns up inside ordinary talk all day.
+        self.greeting = len(self.said) < 5 or beats < 2
+        # The wake model is particular about vowels without stress, which people say in different ways.
+        weak = [("ER0" if s[:2] == "ER" else "AH0") if s[-1] in "02" else s for s in said]
+        strong = [s[:-1] + "1" if s[-1] in "02" else s for s in said]
+        lines = list(dict.fromkeys(" ".join(w) for w in (said, weak, strong)))
+        self.keywords = [f"HH {hey} {line} @GREETING" for hey in ("EY1", "AY1") for line in lines] + ([] if self.greeting else [f"{line} @NAME" for line in lines])
+
+    def after(self, text, greeted=False):
+        """What was said after the name, or None if the name was not there."""
+        if self.said is None:
+            return after_name(text, greeted)
+        hello = GREETING.match(text)
+        if self.greeting and not (hello or greeted):
+            return None
+        start = hello.end() if hello else 0
+        words = list(re.finditer(r"[A-Za-z']+", text[start:]))[:5]
+        if not words:
+            return None
+        # A greeting may be written as part of the name: "Hanova", "Pain over".
+        skip = 3 if greeted and not hello else 0
+        best, whole = (1, 0), []
+        for word, heard in zip(words, sounds([w.group() for w in words])):
+            whole += [s.rstrip("012") for s in heard]
+            best = min(best, (unlike(whole, self.said, skip), start + word.end()))
+        return text[best[1]:].strip(" ,.!?;:-") if best[0] <= NEAR else None
+
+
+def shape(x, rate, points):
+    """Changes loudness by pitch, given as (Hz, dB)."""
+    n = len(x) + rate // 8
+    hz, db = zip(*points)
+    gain = 10 ** (np.interp(np.log10(np.maximum(np.fft.rfftfreq(n, 1 / rate), 20)), np.log10(hz), db) / 20)
+    return np.fft.irfft(np.fft.rfft(x, n) * gain, n)
+
+
+def level(x, loudness):
+    """The same loudness for every voice, with the peaks rounded off."""
+    top = np.abs(x).max()
+    if top < 1e-4:
+        return x
+    x = x / np.sqrt(np.mean(x[np.abs(x) > 0.05 * top] ** 2)) * loudness
+    return np.tanh(x * 1.2) / 1.2
+
+
+def warm(x, rate):
+    return level(shape(x, rate, [(20, -40), (80, -6), (140, 2), (300, 2.5), (700, 0), (4500, 0), (9000, 2)]), 0.14)
+
+
+def gruff(x, rate):
+    """An old warrior in a stone hall: a big chest, gravel in the throat, and a short echo."""
+    x = shape(x, rate, [(20, -40), (55, -6), (90, 5), (180, 5), (400, 0), (1200, -1), (3000, 2), (6000, -3), (11000, -12)])
+    x = x / max(np.abs(x).max(), 1e-4)
+    t = np.arange(len(x)) / rate
+    # Uneven, as a throat is: a steady rate would sound like a machine.
+    gravel = 0.5 + 0.5 * np.sin(2 * np.pi * 41 * t + 2.5 * np.sin(2 * np.pi * 6.3 * t) + 1.5 * np.sin(2 * np.pi * 14.7 * t))
+    x = np.tanh(2.2 * x * (1 - 0.38 * gravel))
+    hall = np.concatenate([x, np.zeros(rate // 5)])
+    for ms, gain in ((23, 0.13), (37, 0.11), (59, 0.08), (83, 0.06), (127, 0.04)):
+        d = rate * ms // 1000
+        hall[d:d + len(x)] += x * gain
+    return level(hall, 0.16)
 
 
 def for_speech(text):
@@ -109,37 +241,44 @@ class Ears:
     def __init__(self, models=MODELS):
         import sherpa_onnx as so
         self.so = so
-        k = models / "wake"
-        words = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"taurus-wake-{os.getpid()}"
-        words.write_text("\n".join(WAKE) + "\n")
-        try:
-            self.wake = so.KeywordSpotter(
-                tokens=str(k / "tokens.txt"), encoder=str(k / "encoder.onnx"), decoder=str(k / "decoder.onnx"),
-                joiner=str(k / "joiner.onnx"), keywords_file=str(words), num_threads=1,
-                keywords_threshold=0.1, keywords_score=1.5, max_active_paths=12)
-        finally:
-            words.unlink()
+        self.models, self.lock = models, threading.Lock()
+        self.answer_to(Name())
         t = models / "hear"
         self.text = so.OfflineRecognizer.from_moonshine_v2(
             encoder=str(t / "encoder.ort"), decoder=str(t / "decoder.ort"), tokens=str(t / "tokens.txt"), num_threads=2)
         self.vad_config = so.VadModelConfig(
             silero_vad=so.SileroVadModelConfig(model=str(models / "vad.onnx"), threshold=0.45, min_silence_duration=0.25, min_speech_duration=0.15),
             sample_rate=RATE, num_threads=1)
-        self.fresh()
+
+    def answer_to(self, name):
+        k = self.models / "wake"
+        words = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"taurus-wake-{os.getpid()}"
+        words.write_text("\n".join(name.keywords) + "\n")
+        try:
+            wake = self.so.KeywordSpotter(
+                tokens=str(k / "tokens.txt"), encoder=str(k / "encoder.onnx"), decoder=str(k / "decoder.onnx"),
+                joiner=str(k / "joiner.onnx"), keywords_file=str(words), num_threads=1,
+                keywords_threshold=0.1, keywords_score=1.5, max_active_paths=12)
+        finally:
+            words.unlink()
+        with self.lock:
+            self.name, self.wake, self.stream = name, wake, wake.create_stream()
 
     def fresh(self):
-        self.stream = self.wake.create_stream()
+        with self.lock:
+            self.stream = self.wake.create_stream()
 
     def woke(self, sound):
         """GREETING or NAME when the wake word seems to have been said."""
-        self.stream.accept_waveform(RATE, np.clip(sound * LOUDER, -1, 1))
-        found = None
-        while self.wake.is_ready(self.stream):
-            self.wake.decode_stream(self.stream)
-            if result := self.wake.get_result(self.stream):
-                found = result
-                self.wake.reset_stream(self.stream)
-        return found
+        with self.lock:
+            self.stream.accept_waveform(RATE, np.clip(sound * LOUDER, -1, 1))
+            found = None
+            while self.wake.is_ready(self.stream):
+                self.wake.decode_stream(self.stream)
+                if result := self.wake.get_result(self.stream):
+                    found = result
+                    self.wake.reset_stream(self.stream)
+            return found
 
     def vad(self):
         return self.so.VoiceActivityDetector(self.vad_config, buffer_size_in_seconds=20)
@@ -184,29 +323,37 @@ class Sentence:
 
 
 class Mouth:
-    def __init__(self, voice="joe", models=MODELS):
-        self.models, self.tts = models, None
-        self.name = voice if voice in VOICES else "joe"
+    def __init__(self, voice="bella", models=MODELS):
+        self.models, self.tts, self.name = models / "speak", None, voice
+        self.made = {}                  # Short replies such as "Yes?", ready to play again.
 
     def use(self, name):
-        if name in VOICES and name != self.name and (self.models / "speak" / f"{VOICES[name]}.onnx").exists():
-            self.name, self.tts = name, None
+        if name in VOICES:
+            self.name = name
 
     def make(self, text):
         """Speech as 16-bit sound, and its rate."""
+        name = self.name
+        if (name, text) in self.made:
+            return self.made[name, text]
         self.ready()
-        out = self.tts.generate(text, sid=0, speed=SPEED)
-        sound = np.clip(np.array(out.samples, "float32"), -1, 1)
-        return (sound * 32000).astype("<i2").tobytes(), int(out.sample_rate * PITCH)
+        speaker, pitch, speed = VOICES[name]
+        out = self.tts.generate(text, sid=speaker, speed=speed)
+        rate = int(out.sample_rate * pitch)
+        sound = (gruff if name == "warrior" else warm)(np.array(out.samples, "float32"), rate)
+        result = (np.clip(sound, -1, 1) * 32000).astype("<i2").tobytes(), rate
+        if len(text) <= 40 and len(self.made) < 60:
+            self.made[name, text] = result
+        return result
 
     def ready(self):
-        """Loads the voice. Done early, as it takes seconds and a reply should not wait for it."""
+        """Loads the voices. Done early, as it takes seconds and a reply should not wait for it."""
         if self.tts is None:
             import sherpa_onnx as so
-            d = self.models / "speak"
+            d = self.models
             self.tts = so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(
-                vits=so.OfflineTtsVitsModelConfig(model=str(d / f"{VOICES[self.name]}.onnx"), tokens=str(d / f"{VOICES[self.name]}.tokens.txt"), data_dir=str(d / "espeak-ng-data")),
-                num_threads=2)))
+                kokoro=so.OfflineTtsKokoroModelConfig(model=str(d / "model.onnx"), voices=str(d / "voices.bin"), tokens=str(d / "tokens.txt"), data_dir=str(d / "espeak-ng-data")),
+                num_threads=4)))
 
 
 class Voice:
@@ -234,6 +381,8 @@ class Voice:
         self.show("waiting" if self.wake else "off")
 
     def take(self, order):
+        if "name" in order:
+            self.answer_to(order["name"])
         if "wake" in order:
             self.wake = order["wake"] is True
             if not self.speaking.is_set() and not self.asked:
@@ -253,11 +402,24 @@ class Voice:
         if order.get("listen"):
             self.lines.put(None)
 
+    def answer_to(self, text):
+        try:
+            name = Name(text)
+            if name.text != self.ears.name.text:
+                self.ears.answer_to(name)
+        except ValueError as e:
+            self.tell(unnamed=str(e))
+        except Exception as e:
+            print(f"name: {e!r}", file=sys.stderr)
+            self.tell(unnamed="That name could not be set. The old one still works.")
+        else:
+            self.tell(named=name.text, greeting=name.greeting)
+
     # ---- Speaking
 
     def speak_forever(self):
         try:
-            self.mouth.ready()
+            self.mouth.make("Yes?")
         except Exception as e:   # Reported when something is to be said.
             print(f"speaking: {e!r}", file=sys.stderr)
         while True:
@@ -386,12 +548,12 @@ class Voice:
             self.rest()
             return
         if by_name:
-            text = after_name(text, by_name == "GREETING")
+            text = self.ears.name.after(text, by_name == "GREETING")
             if text is None:             # Something that only sounded like the name.
                 self.rest()
                 return
             self.tell(woke=True)
-        elif (rest := after_name(text)) is not None and re.search(r"\w", text):
+        elif (rest := self.ears.name.after(text)) is not None and re.search(r"\w", text):
             by_name, text = True, rest
         if by_name and not re.search(r"\w", text):   # Just the name: the question comes next.
             self.lines.put("Yes?")

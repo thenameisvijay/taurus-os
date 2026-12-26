@@ -23,7 +23,7 @@ This repository does not include an image. [Build one](#build-the-image) first.
 3. Click the Wi-Fi symbol at the top right. The first time, choose your country and time zone; then pick your network.
 4. Open Models, download one, and press Start. Then open Chat. Only the 1.5B model can suggest actions; the 0.5B model is chat only.
 5. For a task with several parts, use the master agent on the right of Models. Speakers and microphones are under the sound symbol at the top right.
-6. Say “Hey Taurus”, then what you want, or press the microphone symbol. English only. Plain orders need no AI model:
+6. Say “Hey Taurus”, then what you want, or press the microphone symbol. English only. The sound menu lets you type your own wake word and choose a speaking voice. Plain orders need no AI model:
    “turn off the living room lamp”, “dim the bedroom light to 30 percent”, “set the volume to 40”, “disconnect my headphones”, “stop”.
 7. Under Smart home, press **Look for devices**. Kasa, Tapo, WiZ, Philips Hue and Shelly are supported; set each up in its maker's app first, on the same network. Devices that only work through a cloud, such as most Tuya and Smart Life plugs, are not supported, and neither is Matter.
 
@@ -74,6 +74,6 @@ See [architecture](docs/ARCHITECTURE.md) and [how to extend Taurus OS](docs/EXTE
 
 ## Licence
 
-Taurus OS is released under the [MIT licence](LICENSE). It builds on software with its own licences, including Raspberry Pi OS, Linux, Debian packages and [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The desktop font is [B612](https://github.com/polarsys/b612) under the SIL Open Font License. AI models are downloaded separately under the licence shown for each. Voice uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), the Moonshine recogniser, Silero VAD and Piper voices Joe (CC0), John and Norman (public domain); pronunciation comes from eSpeak NG (GPL-3.0). Smart home uses [python-kasa](https://github.com/python-kasa/python-kasa) (GPL-3.0) and [pywizlight](https://github.com/sbidy/pywizlight) (MIT). If you share an image you built, you take on the duties of those licences.
+Taurus OS is released under the [MIT licence](LICENSE). It builds on software with its own licences, including Raspberry Pi OS, Linux, Debian packages and [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The desktop font is [B612](https://github.com/polarsys/b612) under the SIL Open Font License. AI models are downloaded separately under the licence shown for each. Voice uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), the Moonshine recogniser, Silero VAD and the [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) voices (Apache-2.0); pronunciation comes from eSpeak NG (GPL-3.0). Smart home uses [python-kasa](https://github.com/python-kasa/python-kasa) (GPL-3.0) and [pywizlight](https://github.com/sbidy/pywizlight) (MIT). If you share an image you built, you take on the duties of those licences.
 
 Taurus OS is an independent project and is not affiliated with Raspberry Pi Ltd.

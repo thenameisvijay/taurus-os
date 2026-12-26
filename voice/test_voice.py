@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import pathlib
+import shutil
+import types
 import unittest
 
 loader = importlib.machinery.SourceFileLoader("taurus_voice", str(pathlib.Path(__file__).with_name("taurus-voice")))
@@ -33,6 +35,32 @@ class Name(unittest.TestCase):
             self.assertIsNone(voice.after_name(text, True), text)
 
 
+@unittest.skipUnless(shutil.which("espeak-ng"), "needs espeak-ng")
+class ChosenName(unittest.TestCase):
+    def test_any_name_is_found_by_its_sounds(self):
+        for name, text, rest in (("Computer", "Computer, lights off.", "lights off"), ("hey Jarvis", "Hey Jarvis. What time is it?", "What time is it"), ("Friday", "Fry day turn it up", "turn it up"), ("Emma", "Hey Emma, dim the lamp", "dim the lamp"), ("Computer", "Hi computer", "")):
+            self.assertEqual(voice.Name(name).after(text), rest, text)
+        for name, text in (("Computer", "The commuter train is late."), ("Jarvis", "Hey, the service is slow."), ("Emma", "Emma is here."), ("Friday", "It was fried."), ("Computer", "...")):
+            self.assertIsNone(voice.Name(name).after(text), text)
+
+    def test_a_greeting_written_as_part_of_the_name(self):
+        nova = voice.Name("Nova")
+        self.assertEqual(nova.after("Hanova, turn off the light", True), "turn off the light")
+        self.assertIsNone(nova.after("Hanova is a city"))
+        self.assertIsNone(nova.after("Hey, never mind.", True))
+
+    def test_names_that_cannot_work_are_refused(self):
+        for name in ("a", "12", "one two three four", "тaurus", "x; rm -rf", "Bob\n@NAME", "n" * 40):
+            if name.startswith("Bob"):
+                self.assertNotIn("\n", "".join(voice.Name("Bob\nNow").keywords))
+                continue
+            with self.assertRaises(ValueError, msg=name):
+                voice.Name(name)
+        self.assertEqual(voice.Name("").text, "Taurus")
+        self.assertTrue(voice.Name("Max").greeting)
+        self.assertFalse(voice.Name("Computer").greeting)
+
+
 class Words(unittest.TestCase):
     def test_reads_aloud_only_what_makes_sense(self):
         self.assertEqual(voice.sentences("**Hot**: 58°C.\n- one\n- see https://a.b/c\n```rm```"),
@@ -43,7 +71,7 @@ class Words(unittest.TestCase):
 class Orders(unittest.TestCase):
     def setUp(self):
         self.out = io.StringIO()
-        self.v = voice.Voice(None, voice.Mouth(), self.out)
+        self.v = voice.Voice(types.SimpleNamespace(name=voice.Name()), voice.Mouth(), self.out)
 
     def told(self):
         return [json.loads(line) for line in self.out.getvalue().splitlines()]

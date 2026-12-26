@@ -3,11 +3,13 @@
 // can reach it, through the desktop window, so voice does not exist in an ordinary browser.
 
 const voice = (() => {
+  const VOICES = ['bella', 'nicole', 'warrior'];
   let state = 'gone', spoken = 0, question = null, talking = false, doubt = null;
   const remembered = (k, other) => { try { return localStorage.getItem(k) ?? other; } catch { return other; } };
   const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* Not remembered. */ } };
   const order = (o) => dispatchEvent(new CustomEvent('taurus-voice-order', { detail: JSON.stringify(o) }));
   const say = (text) => { if (text) order({ say: String(text) }); };
+  const called = () => remembered('name', '') || 'Taurus';
   const WORDS = { listening: 'Listening', understanding: 'One moment', speaking: 'Speaking' };
 
   function show() {
@@ -15,9 +17,10 @@ const voice = (() => {
     flag($('micbutton'), 'hidden', state === 'gone');
     flag($('voicepart'), 'hidden', state === 'gone');
     attr($('micbutton'), 'class', `quick ${live ? 'live' : state === 'waiting' ? 'idle' : 'off'}`);
-    attr($('micbutton'), 'aria-label', live ? `${WORDS[state]}. Press to stop` : state === 'waiting' ? 'Waiting for “Hey Taurus”. Press to talk now' : 'Press to talk');
+    attr($('micbutton'), 'aria-label', live ? `${WORDS[state]}. Press to stop` : state === 'waiting' ? `Waiting for “Hey ${called()}”. Press to talk now` : 'Press to talk');
     put($('micwords'), WORDS[state] ?? '');
     attr($('wake'), 'aria-checked', String(wake));
+    for (const e of document.querySelectorAll('.wakename')) put(e, called());
     attr($('micbutton'), 'title', $('micbutton').getAttribute('aria-label'));
   }
 
@@ -112,8 +115,17 @@ const voice = (() => {
     if (event.heard) heard(event.heard);
     if (event.nothing) { doubt = null; if (question) answer(''); }
     if (event.error) complain(event.error);
+    if (event.named) named(event);
+    if (event.unnamed) put($('namesay'), event.unnamed);
     show();
   });
+  /** The helper has checked the new wake word and already answers to it. */
+  function named({ named: name, greeting }) {
+    const changed = name !== called();
+    remember('name', name === 'Taurus' ? '' : name);
+    $('wakeword').value = name;
+    put($('namesay'), greeting ? `Say “Hey ${name}”. It is too short to notice on its own.` : changed ? `Now answers to “${name}” and “Hey ${name}”. Try it a few times: some names are harder to hear than others.` : '');
+  }
   function complain(text) {
     message = text;
     status(true);
@@ -130,13 +142,19 @@ const voice = (() => {
     order({ wake: on });
     show();
   };
-  $('voicename').value = remembered('voice', 'joe');
+  $('nameform').onsubmit = (e) => {
+    e.preventDefault();
+    put($('namesay'), 'One moment');
+    order({ name: $('wakeword').value });
+  };
+  const chosen = remembered('voice', '');
+  $('voicename').value = VOICES.includes(chosen) ? chosen : VOICES[0];
   $('voicename').onchange = () => {
     remember('voice', $('voicename').value);
     order({ hush: true });
     order({ voice: $('voicename').value, say: 'This is how I sound now. I hope it was worth it.' });
   };
-  order({ wake: remembered('wake', 'yes') === 'yes', voice: remembered('voice', 'joe') });
+  order({ wake: remembered('wake', 'yes') === 'yes', voice: $('voicename').value, name: remembered('name', '') });
   show();
   return { say, along, askAloud, didYouMean, hush, get state() { return state; } };
 })();

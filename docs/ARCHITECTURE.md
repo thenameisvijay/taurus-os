@@ -68,13 +68,15 @@ PipeWire and WirePlumber run in the person's own session. The `org.taurus.sound`
 `taurus-voice` is started by the desktop in the person's own session and uses whichever microphone and speaker PipeWire has chosen. It has no network port: it exchanges lines of JSON with `taurus-shell`, which passes them to the main page through a separate script world. Panels cannot reach it.
 
 - Listening has two stages. A small, eager model notices something like the name; the speech recogniser then has to read the name at the start of the sentence. With 15 synthetic voices the name was accepted about 9 times in 10, and none of 225 similar-sounding sentences got through. The name alone, without "Hey", is missed most often.
+- The name can be changed in the sound menu. eSpeak NG turns its spelling into sounds, the wake model gets three spellings of them (people say vowels without stress differently), and what the recogniser wrote is compared with the name by sound. Short names need "Hey" or "Hi". In a test with 12 synthetic voices, "Hey" and the name was heard 8 to 12 times out of 12 for eight names and 4 times for "Iron Man"; 1,512 other sentences caused no false wake-up.
+- It speaks with Kokoro, which is natural but slow: speech takes about as long to make as to play. Short replies are kept in memory after the first time. The warrior is an original character: a Kokoro voice made lower and rougher in `gruff`.
 - In a quiet room the wake model rests too. Sound is kept in memory only until it is understood.
 - It does not listen while it speaks, so it cannot be interrupted by voice; the microphone button stops it.
 - Plain orders are matched by `shell/ui/commands.js`, without AI. If a name fits several devices it asks. They come from the person, so they count as pressing the matching control: they run at once, are logged, and can be undone. Anyone in the room can give them, so nothing irreversible is among them.
 - Anything else goes to the AI. Its suggested changes are read out and can be approved with "yes". What cannot be undone must be confirmed on the screen.
 - While a Bluetooth headset's microphone is in use, the headset plays at phone-call quality. This is how Bluetooth works. Switching the wake word off restores full quality; the microphone button still works.
 - In a test of 150 plain orders with synthetic voices, the larger Moonshine model led to the right action about 9 times in 10 and never to a wrong one; the smallest model was clearly worse. When a device name is not clear, Taurus asks “Did you mean …?” before acting.
-- The voice models take about 400 MB of memory while the desktop runs.
+- The voice models take about 500 to 600 MB of memory while the desktop runs.
 
 ## Smart home
 

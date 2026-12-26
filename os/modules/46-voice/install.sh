@@ -1,7 +1,7 @@
 # Voice: the wake word, understanding speech, and speaking. All of it runs on this device.
 . "$TAURUS_SRC/os/fetch.sh"
 apt-get update
-apt-get install -y --no-install-recommends python3-numpy bzip2 curl ca-certificates
+apt-get install -y --no-install-recommends python3-numpy espeak-ng bzip2 curl ca-certificates   # espeak-ng: how a chosen wake word sounds
 
 version=$(sha256sum install.sh | cut -c1-16)   # Any change to this file fetches everything afresh.
 if [ "$(cat /usr/share/taurus/voice/version 2>/dev/null)" != "$version" ]; then
@@ -16,10 +16,8 @@ if [ "$(cat /usr/share/taurus/voice/version 2>/dev/null)" != "$version" ]; then
   fetch 68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6 $from/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 "$get"
   fetch 43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891 $from/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2 "$get"
   fetch c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20 $from/asr-models/silero_vad.int8.onnx "$get"
-  # Voices anyone may use: Joe is CC0, John and Norman are public domain.
-  fetch 644527f29eca0ada5595d7b6e4daf6388f5ac0c4870b4d42996a6687fcefeb37 $from/tts-models/vits-piper-en_US-joe-medium-int8.tar.bz2 "$get"
-  fetch 2ea2f6cf88bba033be71c941d00cd4d2af35d23655b5d68b7fe8239d519f17b4 $from/tts-models/vits-piper-en_US-john-medium-int8.tar.bz2 "$get"
-  fetch cb481a514bc213ccf3899391c0f27fdcc4e4b814ec30496f28089a027b5aa01b $from/tts-models/vits-piper-en_US-norman-medium-int8.tar.bz2 "$get"
+  # Kokoro (Apache-2.0) speaks with every voice offered.
+  fetch c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd $from/tts-models/kokoro-int8-en-v0_19.tar.bz2 "$get"
   for a in "$get"/*.tar.bz2; do tar -xjf "$a" --no-same-owner -C "$get"; done
 
   out=/usr/share/taurus/voice
@@ -33,12 +31,9 @@ if [ "$(cat /usr/share/taurus/voice/version 2>/dev/null)" != "$version" ]; then
   cp "$h/tokens.txt" "$h/LICENSE" "$out/hear/"
   cp "$h/encoder_model.ort" "$out/hear/encoder.ort"; cp "$h/decoder_model_merged.ort" "$out/hear/decoder.ort"
   cp "$get/silero_vad.int8.onnx" "$out/vad.onnx"
-  for v in joe john norman; do
-    d="$get/vits-piper-en_US-$v-medium-int8"
-    cp "$d/en_US-$v-medium.onnx" "$out/speak/"
-    cp "$d/tokens.txt" "$out/speak/en_US-$v-medium.tokens.txt"
-  done
-  cp -r "$d/espeak-ng-data" "$out/speak/"
+  d="$get/kokoro-int8-en-v0_19"
+  cp "$d/model.int8.onnx" "$out/speak/model.onnx"
+  cp -r "$d/voices.bin" "$d/tokens.txt" "$d/LICENSE" "$d/espeak-ng-data" "$out/speak/"
   chown -R root:root "$out" /usr/lib/taurus/voice; chmod -R u=rwX,go=rX "$out"
   echo "$version" > "$out/version"
 fi

@@ -211,3 +211,5 @@ main > section:not([hidden]) { animation: arrive .22s ease-out; }
 #events li { position: relative; border-top: 0; }
 #events li::before { content: ''; position: absolute; left: -29px; top: 26px; width: 9px; height: 9px; background: var(--accent); }
 #events li.byai::before { background: var(--ai); }
+#wakeword { flex: 1; min-width: 0; max-width: 150px; min-height: 36px; margin-left: auto; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 4px; background: var(--ground); color: var(--text); font: inherit; }
+#namesay:empty { display: none; }

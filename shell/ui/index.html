@@ -80,8 +80,10 @@
   </section>
   <section id="voicepart" hidden>
     <h3>Voice</h3>
-    <div class="head setting"><span id="wakelabel">Listen for “Hey Taurus”</span><button role="switch" class="switch" id="wake" aria-labelledby="wakelabel"></button></div>
-    <div class="head setting"><label for="voicename">Speaking voice</label><select id="voicename"><option value="joe">Joe</option><option value="norman">Norman</option><option value="john">John</option></select></div>
+    <div class="head setting"><span id="wakelabel">Listen for “Hey <span class="wakename">Taurus</span>”</span><button role="switch" class="switch" id="wake" aria-labelledby="wakelabel"></button></div>
+    <form class="head setting" id="nameform"><label for="wakeword">Wake word</label><input id="wakeword" maxlength="30" autocomplete="off" spellcheck="false" placeholder="Taurus" aria-describedby="namesay"><button class="plain">Save</button></form>
+    <p class="hint" id="namesay" role="status"></p>
+    <div class="head setting"><label for="voicename">Speaking voice</label><select id="voicename"><option value="bella">Bella</option><option value="nicole">Nicole</option><option value="warrior">Warrior</option></select></div>
     <p class="hint">Sound is understood on this device and never saved. Listening through Bluetooth headphones makes music sound like a phone call.</p>
   </section>
 </div>
@@ -152,7 +154,7 @@
   </section>
   <section id="home" hidden>
     <div class="head"><h2 class="title">Smart home</h2><button class="action" id="findhome">Look for devices</button></div>
-    <p class="lead">Plugs and lights on your network. Say “Hey Taurus, turn off the lamp”, or type it in Chat.</p>
+    <p class="lead">Plugs and lights on your network. Say “Hey <span class="wakename">Taurus</span>, turn off the lamp”, or type it in Chat.</p>
     <p id="homesay" role="status"></p>
     <ul id="homelist" class="rows"></ul>
     <details><summary>Tapo or newer Kasa devices</summary>
