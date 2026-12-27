@@ -4,7 +4,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 img=/work/taurus.img
 root=/mnt/root
-extra_mb=1500   # room for the desktop; the card's free space is added on first boot
+extra_mb=2200   # room for the desktop; the card's free space is added on first boot
 
 echo "==> build tools"
 apt-get update -qq
@@ -58,7 +58,7 @@ e2fsck -fp "$root_dev" || [ $? -le 1 ]
 losetup -d "$root_dev"; losetup -d "$boot_dev"; root_dev=; boot_dev=
 
 echo "==> compress"
-name="taurus-0.4.0-rpi5"
+name="taurus-0.5.0-rpi5"
 xz -T0 -3 -c "$img" > "/out/$name.img.xz"
 (cd /out && sha256sum "$name.img.xz" > "$name.img.xz.sha256")
 ls -lh /out
