@@ -154,12 +154,25 @@
   </section>
   <section id="home" hidden>
     <div class="head"><h2 class="title">Smart home</h2><button class="action" id="findhome">Look for devices</button></div>
-    <p class="lead">Plugs and lights on your network. Say “Hey <span class="wakename">Taurus</span>, turn off the lamp”, or type it in Chat.</p>
+    <p class="lead">Plugs, switches and lights at home. Say “Hey <span class="wakename">Taurus</span>, find the devices around me”, then “connect the lamp”, or type it in Chat.</p>
     <p id="homesay" role="status"></p>
     <ul id="homelist" class="rows"></ul>
-    <details><summary>Tapo or newer Kasa devices</summary>
+    <h3 id="nearbytitle" hidden>Found nearby</h3>
+    <ul id="nearbylist" class="rows"></ul>
+    <details id="tapohelp"><summary>Tapo or newer Kasa devices</summary>
       <p class="about">They only answer to the TP-Link account they were set up with. It stays on this device.</p>
-      <form id="tplink"><input id="tpuser" type="email" placeholder="Email" aria-label="TP-Link email" autocomplete="off" required><input id="tppass" type="password" placeholder="Password" aria-label="TP-Link password" autocomplete="off" required><button class="plain">Save</button></form>
+      <p class="about">In the Tapo app, open Me, Third-Party Services, Third-Party Compatibility, and switch it on. Newer devices refuse every other app until you do.</p>
+      <form id="tplink"><input id="tpuser" type="email" placeholder="Email" aria-label="TP-Link email" autocomplete="off" required><input id="tppass" type="password" placeholder="Password" aria-label="TP-Link password" autocomplete="off" required><button class="plain">Save and look again</button></form>
+    </details>
+    <details id="tuyahelp"><summary>Tuya or Smart Life devices</summary>
+      <p class="about">Each device has its own key, which only Tuya can give out. This is needed once, and again after a device is set up anew.</p>
+      <ol class="about"><li>Sign in at iot.tuya.com on any computer. The account is free.</li><li>Create a cloud project in the region your app uses.</li><li>Under Devices, choose Link App Account and scan the code with the Smart Life or Tuya app.</li><li>Copy the project’s Access ID and Access Secret here.</li></ol>
+      <form id="tuya"><select id="tuyaregion" aria-label="Region"><option value="eu">Central Europe</option><option value="eu-w">Western Europe</option><option value="us">Western America</option><option value="us-e">Eastern America</option><option value="in">India</option><option value="sg">Singapore</option><option value="cn">China</option></select><input id="tuyakey" placeholder="Access ID" aria-label="Tuya access ID" autocomplete="off" required><input id="tuyasecret" type="password" placeholder="Access Secret" aria-label="Tuya access secret" autocomplete="off" required><button class="plain">Get the keys</button></form>
+    </details>
+    <details id="zigbeehelp"><summary>Zigbee devices</summary>
+      <p class="about">Zigbee is its own kind of radio, which the Raspberry Pi does not have. Plug in a USB Zigbee radio, such as a Sonoff Zigbee 3.0 dongle. No other hub is needed.</p>
+      <p class="about">Then press the button below and hold the button on the plug, switch or lamp until its light blinks.</p>
+      <button class="plain" id="zigbeepair">Add a Zigbee device</button>
     </details>
   </section>
   <section id="activity" hidden>
@@ -198,6 +211,7 @@
 <script src="/actions.js"></script>
 <script src="/commands.js"></script>
 <script src="/voice.js"></script>
+<script src="/around.js"></script>
 <script src="/ai.js"></script>
 <script src="/agents.js"></script>
 <script src="/bar.js"></script>

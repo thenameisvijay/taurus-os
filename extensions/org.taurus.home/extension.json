@@ -2,13 +2,13 @@
   "api": "taurus.extension/v1",
   "id": "org.taurus.home",
   "name": "Smart home",
-  "version": "0.1.0",
-  "description": "Plugs and lights on the home network.",
+  "version": "0.2.0",
+  "description": "Plugs, switches and lights at home.",
   "capabilities": [
     {
       "name": "home.list",
       "title": "Smart devices",
-      "description": "List smart plugs and lights, and whether they are on.",
+      "description": "List the smart devices, whether each is connected (added) and whether it is on.",
       "risk": "read",
       "exec": [
         "bin/home",
@@ -31,14 +31,14 @@
     {
       "name": "home.find",
       "title": "Look for smart devices",
-      "description": "Search the home network for plugs and lights.",
+      "description": "Look around for smart plugs, switches and lights, and list them. Use this to find or discover smart devices.",
       "risk": "read",
-      "ai": false,
+      "ai": true,
       "exec": [
         "bin/home",
         "find"
       ],
-      "timeout_ms": 45000
+      "timeout_ms": 60000
     },
     {
       "name": "home.switch",
@@ -166,6 +166,101 @@
         "{user}"
       ],
       "timeout_ms": 30000
+    },
+    {
+      "name": "home.connect",
+      "title": "Connect a smart device",
+      "description": "Start using a device that was found.",
+      "risk": "change",
+      "ai": false,
+      "undo": "home.disconnect",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "connect",
+        "{device}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.disconnect",
+      "title": "Disconnect a smart device",
+      "description": "Stop using a device, without forgetting it.",
+      "risk": "change",
+      "ai": false,
+      "undo": "home.connect",
+      "args": {
+        "device": {
+          "type": "string",
+          "max_length": 200,
+          "description": "The device's id"
+        }
+      },
+      "exec": [
+        "bin/home",
+        "disconnect",
+        "{device}"
+      ],
+      "timeout_ms": 30000
+    },
+    {
+      "name": "home.pair",
+      "title": "Add a Zigbee device",
+      "description": "Let a new Zigbee device join for 50 seconds.",
+      "risk": "irreversible",
+      "ai": false,
+      "exec": [
+        "bin/home",
+        "pair"
+      ],
+      "timeout_ms": 60000
+    },
+    {
+      "name": "home.tuya",
+      "title": "Get the Tuya keys",
+      "description": "Fetch the keys of your Tuya devices once. The account is not kept.",
+      "risk": "irreversible",
+      "ai": false,
+      "args": {
+        "region": {
+          "type": "string",
+          "max_length": 5,
+          "one_of": [
+            "us",
+            "us-e",
+            "eu",
+            "eu-w",
+            "in",
+            "sg",
+            "cn"
+          ],
+          "description": "Where the Tuya project is"
+        },
+        "key": {
+          "type": "string",
+          "max_length": 100,
+          "description": "Access ID",
+          "secret": true
+        },
+        "secret": {
+          "type": "string",
+          "max_length": 100,
+          "description": "Access secret",
+          "secret": true
+        }
+      },
+      "exec": [
+        "bin/home",
+        "tuya",
+        "{region}"
+      ],
+      "timeout_ms": 60000
     }
   ]
 }

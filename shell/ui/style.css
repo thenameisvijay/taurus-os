@@ -84,8 +84,10 @@ polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: no
 #voicename, #home input:not([type=range]) { min-height: 40px; padding: 7px 12px; border: 1px solid var(--edge); border-radius: 4px; background: var(--ground); color: var(--text); font: inherit; }
 #home { padding: clamp(20px, 5vmin, 64px); max-width: 860px; } #home .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 #home .title { font-size: 34px; } #homesay { min-height: 1.5em; margin-top: 14px; } #homesay.bad { color: var(--hot); }
+#home details { margin-bottom: 14px; } #home ol { padding-left: 1.4em; }
+.found ol { margin: 10px 0 0; padding-left: 1.6em; } .found li { padding: 5px 0; } .found li span { margin-right: 12px; }
 #homelist li.on h3 { color: var(--accent); } #homelist .actions { align-items: center; } #homelist .level { margin: 8px 0 0; max-width: 320px; } #homelist .level input { flex: 1; accent-color: var(--accent); }
-#homelist h3 input { width: 100%; font-size: 17px; } #home summary { cursor: pointer; color: var(--quiet); } #tplink { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+#homelist h3 input { width: 100%; font-size: 17px; } #home summary { cursor: pointer; color: var(--quiet); } #tplink, #tuya { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 #longtime { font-size: 40px; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; } #synced { color: var(--quiet); font-size: 14px; }
 #region { display: grid; gap: 6px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); } #region .action { margin-top: 8px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -1,0 +1,22 @@
+[Unit]
+Description=Taurus OS, fetches Tuya device keys once
+Requires=taurus-home-keys.socket
+
+[Service]
+ExecStart=/usr/bin/taurus-home keys
+DynamicUser=yes
+Environment=PYTHONUNBUFFERED=1
+MemoryMax=100M
+TasksMax=16
+
+# It reaches the internet, so it sees nothing that is saved and runs as a user that owns nothing.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=

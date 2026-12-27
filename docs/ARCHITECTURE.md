@@ -80,7 +80,11 @@ PipeWire and WirePlumber run in the person's own session. The `org.taurus.sound`
 
 ## Smart home
 
-`taurus-home` starts when first needed and ends after five idle minutes. systemd limits it to private network addresses, so it reaches neither the internet nor other services on this device. Devices are controlled directly, without their makers' clouds. Tapo and newer Kasa devices check the TP-Link account they were set up with; it is stored in `/var/lib/taurus-home`, readable only by that service. The AI may see the list of devices but cannot switch them itself.
+`taurus-home` starts when first needed and ends after five idle minutes, unless it runs a Zigbee network, which has to stay up. systemd limits it to private network addresses, so it reaches neither the internet nor other services on this device. Devices are controlled directly, without their makers' clouds. Tapo and newer Kasa devices check the TP-Link account they were set up with; it is stored in `/var/lib/taurus-home`, readable only by that service. Devices that were found but cannot be used yet are listed with the reason. A found device is only used once the person connects it. The AI may look for devices and see the list, but cannot connect or switch them itself.
+
+Tuya devices need a key that only Tuya hands out. `taurus-home-keys` is a separate program for that one request: it can reach the internet, but sees no saved data and ends afterwards. The Tuya account is not kept, only the keys. Zigbee goes through a USB radio, the only kind of device file the service may open.
+
+"Find the devices around me" does not use the model. `shell/ui/commands.js` recognises it, `around.js` sends the Smart home and Network agents out together, and the answer takes as long as the search, about ten seconds.
 
 ## Wi-Fi, Bluetooth and the clock
 

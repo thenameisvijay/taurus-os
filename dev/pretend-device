@@ -71,10 +71,16 @@ elif name in ("home.list", "home.known"):
 elif name == "home.find":
     time.sleep(1)
     s["home"] = s["home"] or [
-        {"id": "a", "name": "Living room lamp", "make": "WiZ", "kind": "light", "can_dim": True, "on": True, "level": 80, "reachable": True},
-        {"id": "b", "name": "Kitchen plug", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": False, "level": None, "reachable": True}]
-    out = {"message": f"Found {len(s['home'])} devices."}
-elif name.startswith("home.") and name != "home.account":
+        {"id": "a", "name": "Living room lamp", "make": "WiZ", "kind": "light", "can_dim": True, "on": True, "level": 80, "reachable": True, "added": False, "needs": None},
+        {"id": "b", "name": "Kitchen plug", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": False, "level": None, "reachable": True, "added": False, "needs": None},
+        {"id": "c", "name": "Tapo S505", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": None, "level": None, "reachable": False, "added": False,
+         "needs": "Tapo S505 needs your TP-Link account. Enter the email and password of the Tapo app in Smart home, then look again."}]
+    out = {"message": f"Found {len(s['home'])} devices.", "devices": s["home"], "notes": []}
+elif name in ("home.account", "home.tuya", "home.pair"):
+    time.sleep(1)
+    for d in s["home"]:
+        d.update(needs=None, reachable=True, on=bool(d["on"]))
+elif name.startswith("home."):
     d = next(d for d in s["home"] if d["id"] == args[0])
     out = {"message": f"{d['name']} is changed."}
     if name == "home.switch":
@@ -85,6 +91,10 @@ elif name.startswith("home.") and name != "home.account":
         out["undo"] = {"device": d["id"], "level": d["level"] if d["on"] else 0}
         d.update(on=args[1] != "0", level=int(args[1]) or d["level"])
         out["message"] = f"{d['name']} is at {args[1]}%."
+    elif name in ("home.connect", "home.disconnect"):
+        out["undo"] = {"device": d["id"]}
+        d["added"] = name == "home.connect"
+        out["message"] = f"{'Connected to' if d['added'] else 'Disconnected from'} {d['name']}."
     elif name == "home.rename":
         out["undo"] = {"device": d["id"], "name": d["name"]}
         d["name"] = args[1]

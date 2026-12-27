@@ -7,14 +7,16 @@ import sys
 
 what, args = sys.argv[1], sys.argv[2:]
 request = {
-    "list": lambda: {}, "known": lambda: {}, "find": lambda: {}, "forget": lambda d: {"device": d},
+    "list": lambda: {}, "known": lambda: {}, "find": lambda: {}, "pair": lambda: {},
+    "forget": lambda d: {"device": d}, "connect": lambda d: {"device": d}, "disconnect": lambda d: {"device": d},
     "switch": lambda d, on: {"device": d, "on": on == "true"}, "dim": lambda d, level: {"device": d, "level": int(level)},
     "rename": lambda d, name: {"device": d, "name": name},
     "account": lambda user: {"user": user, "password": json.load(sys.stdin)["password"]},
+    "tuya": lambda region: {"region": region, **json.load(sys.stdin)},
 }[what](*args)
 try:
     with socket.socket(socket.AF_UNIX) as s:
-        s.settimeout(55)
+        s.settimeout(58)
         s.connect(os.environ.get("TAURUS_HOME_SOCKET", "/run/taurus-home/home.sock"))
         s.sendall(json.dumps({"do": what, "args": request}).encode() + b"\n")
         answer = json.loads(s.makefile().readline())

@@ -136,6 +136,117 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.out([{"success": {}}])
 
 
+class Tapo(http.server.BaseHTTPRequestHandler):
+    """A newer Tapo switch: it answers a search, and nothing else without the right account."""
+    log_message = lambda *_: None
+    scheme = "KLAP"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Length", "48")
+        self.end_headers()
+        self.wfile.write(bytes(48))
+
+    @classmethod
+    def start(cls):
+        s = http.server.ThreadingHTTPServer(("127.0.0.2", 0), cls)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.2", 20002))
+
+        def run():
+            while True:
+                _, who = udp.recvfrom(4096)
+                if cls.scheme:
+                    udp.sendto(bytes(16) + json.dumps({"error_code": 0, "result": {
+                        "device_id": "abc", "owner": "x", "device_type": "SMART.TAPOSWITCH", "device_model": "S505(EU)", "ip": "127.0.0.2", "mac": "AA-BB-CC-00-00-09",
+                        "is_support_iot_cloud": True, "obd_src": "tplink", "factory_default": False,
+                        "mgt_encrypt_schm": {"is_support_https": False, "encrypt_type": cls.scheme, "http_port": s.server_port, "lv": 2}}}).encode(), who)
+        threading.Thread(target=run, daemon=True).start()
+
+
+class TuyaPlug:
+    """Speaks Tuya's local protocol, version 3.3, with the library's own packing."""
+    key = "0123456789abcdef"
+
+    def __init__(self):
+        self.dps = {"1": False, "2": True, "9": 0}
+        server = socket.create_server(("127.0.0.1", 6668))
+        threading.Thread(target=self.serve, args=(server,), daemon=True).start()
+        threading.Thread(target=self.shout, daemon=True).start()
+
+    def shout(self):
+        import time
+        import tinytuya
+        hello = tinytuya.encrypt(json.dumps({"ip": "127.0.0.1", "gwId": "bf00aa11", "version": "3.3"}).encode(), tinytuya.udpkey)
+        packet = tinytuya.pack_message(tinytuya.TuyaMessage(0, 0x13, 0, bytes(4) + hello, 0))
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        while True:
+            s.sendto(packet, ("127.0.0.1", 6667))
+            s.sendto(b"nonsense", ("127.0.0.1", 6667))
+            time.sleep(0.3)
+
+    def serve(self, server):
+        import tinytuya
+        cipher = tinytuya.AESCipher(self.key.encode())
+        while True:
+            c, _ = server.accept()
+            with c:
+                while data := c.recv(4096):
+                    m = tinytuya.unpack_message(data, no_retcode=True)
+                    if m.cmd == tinytuya.CONTROL:
+                        self.dps.update(json.loads(cipher.decrypt(m.payload[15:], use_base64=False))["dps"])
+                    body = cipher.encrypt(json.dumps({"devId": "bf00aa11", "dps": self.dps}).encode(), use_base64=False)
+                    c.sendall(tinytuya.pack_message(tinytuya.TuyaMessage(m.seqno, m.cmd, 0, bytes(4) + body, 0)))
+
+
+def zigbee_app():
+    """The real library with a pretend radio, and one dimmable lamp that answers it."""
+    import zigpy.application
+    import zigpy.endpoint
+    import zigpy.types as t
+    import zigpy.zdo.types as zdo
+
+    class App(zigpy.application.ControllerApplication):
+        lamp, permitted = {0x0006: 0, 0x0008: 127}, []
+
+        async def send_packet(self, p):
+            data = p.data.serialize()
+            tsn, command, rest = data[1], data[2], data[3:]
+            if data[0] & 3 == 0:   # Read one attribute.
+                value = self.lamp[p.cluster_id]
+                reply = bytes([0x18, tsn, 1]) + rest[:2] + bytes([0, 0x10 if p.cluster_id == 6 else 0x20, value])
+            else:
+                if p.cluster_id == 6:
+                    self.lamp[6] = command
+                else:
+                    self.lamp.update({8: rest[0], 6: 1})
+                reply = bytes([0x18, tsn, 0x0B, command, 0])
+            self.packet_received(t.ZigbeePacket(src=p.dst, src_ep=p.dst_ep, dst=p.src, dst_ep=p.src_ep, profile_id=p.profile_id, cluster_id=p.cluster_id, data=t.SerializableBytes(reply)))
+
+        async def permit(self, time_s=60, node=None):
+            self.permitted.append(time_s)
+            if time_s:
+                self.listener_event("device_initialized", self.join())
+
+        def join(self):
+            d = self.add_device(t.EUI64.convert("00:11:22:33:44:55:66:77"), t.NWK(0x1234))
+            d.manufacturer, d.model = "IKEA", "Bulb"
+            e = d.add_endpoint(1)
+            e.profile_id, e.status = 260, zigpy.endpoint.Status.ZDO_INIT
+            d.node_desc = zdo.NodeDescriptor(1, 64, 142, 4476, 82, 255, 0, 255, 0)
+            e.add_input_cluster(6)
+            e.add_input_cluster(8)
+            return d
+
+    for name in App.__abstractmethods__:
+        if name not in vars(App):
+            setattr(App, name, lambda *_a, **_k: None)
+    App.__abstractmethods__ = frozenset()
+    return App(home.Zigbee.config({"path": "/dev/null"}))
+
+
 def web(tls=False):
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web)
     if tls:
@@ -151,7 +262,8 @@ def web(tls=False):
 class Everything(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.plug, cls.bulb = KasaPlug(), WizBulb()
+        cls.plug, cls.bulb, cls.tuya = KasaPlug(), WizBulb(), TuyaPlug()
+        Tapo.start()
         # The real search listens on the port the pretend bulb already has on this computer.
         from pywizlight import discovery, models
         async def found(**_):
@@ -161,16 +273,23 @@ class Everything(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         pathlib.Path(TMP.name, "home.json").unlink(missing_ok=True)
+        Tapo.scheme = None
         Web.pressed = False
 
     async def test_find_switch_dim_rename(self):
         h = home.Home()
         found = await h.find()
-        self.assertIn("Found 4 devices", found["message"])
+        self.assertIn("Found 5 devices", found["message"])
         self.assertIn("round button", found["message"])
         Web.pressed = True
-        self.assertEqual((await h.find())["message"], "Found 5 devices.")
-        d = {x["name"]: x for x in (await home.Home().list())["devices"]}   # Read back from the file.
+        found = await h.find()
+        self.assertEqual(found["message"], "Found 6 devices. 1 needs something first. See below.")
+        with self.assertRaisesRegex(home.Problem, "not connected yet"):
+            await h.switch(found["devices"][0]["id"], True)
+        for x in found["devices"]:
+            if not x["needs"]:
+                await h.connect(x["id"])
+        d = {x["name"]: x for x in (await home.Home().list())["devices"] if x["added"]}   # Read back from the file.
         self.assertEqual(set(d), {"Kitchen plug", "Light 1", "Light 2", "Heater", "Living room lamp"})
         self.assertTrue(all(x["reachable"] for x in d.values()), d)
         kitchen = d["Kitchen plug"]["id"]
@@ -203,6 +322,69 @@ class Everything(unittest.IsolatedAsyncioTestCase):
         await h.find()
         self.assertIn("Desk light", [x["name"] for x in (await h.list())["devices"]])
         self.assertEqual(os.stat(h.file).st_mode & 0o777, 0o600)
+
+    async def test_a_tapo_switch_is_listed_with_what_it_needs(self):
+        h = home.Home()
+        h.everyone = "127.0.0.2"   # The library hears each address once, and the Kasa plug has the first.
+        for scheme, account, says in (("KLAP", None, "TP-Link account"), ("KLAP", ("me@x", "no"), "did not accept"), ("TPAP", None, "Third-Party Compatibility")):
+            Tapo.scheme = scheme
+            if account:
+                await h.account(*account)
+            d = next(x for x in (await h.find())["devices"] if x["name"].startswith("Tapo"))
+            self.assertEqual((d["name"], d["added"]), ("Tapo S505", False))
+            self.assertIn(says, d["needs"])
+            with self.assertRaisesRegex(home.Problem, says):
+                await h.connect(d["id"])
+        Tapo.scheme = None
+        self.assertNotIn("Tapo S505", [x["name"] for x in (await h.find())["devices"]])
+
+    async def test_tuya_with_its_key(self):
+        h, asked = home.Home(), []
+        first = next(x for x in (await h.find())["devices"] if x["make"] == "Tuya")
+        self.assertIn("Tuya key", first["needs"])
+
+        def fake(region, key, secret):
+            asked.append((region, key, secret))
+            return {"keys": {"bf00aa11": {"name": "Desk strip", "key": TuyaPlug.key, "category": "cz"}}}
+        real, home.fetch_keys = home.fetch_keys, fake
+        path = TMP.name + "/keys.sock"
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(path)
+        listener.listen()
+        os.environ["TAURUS_HOME_KEYS"] = path
+        helper = asyncio.create_task(home.serve_keys(listener))
+        self.assertIn("1 device", (await h.tuya("eu", "id", "hush"))["message"])
+        await helper
+        home.fetch_keys = real
+        self.assertEqual(asked, [("eu", "id", "hush")])
+        self.assertNotIn("hush", h.file.read_text())
+        d = {x["name"]: x for x in (await h.find())["devices"] if x["make"] == "Tuya"}
+        self.assertEqual(set(d), {"Desk strip 1", "Desk strip 2"})
+        one = d["Desk strip 1"]["id"]
+        self.assertIn("It is off", (await h.connect(one))["message"])
+        await h.switch(one, True)
+        self.assertEqual((self.tuya.dps["1"], self.tuya.dps["2"]), (True, True))
+        await h.disconnect(one)
+        with self.assertRaisesRegex(home.Problem, "not connected"):
+            await h.switch(one, False)
+
+    async def test_zigbee_lamp_joins_and_dims(self):
+        h, z = home.Home(), None
+        with self.assertRaisesRegex(home.Problem, "USB Zigbee radio"):
+            await h.pair()
+        os.environ["TAURUS_HOME_ZIGBEE"] = "/dev/null"
+        try:
+            z = h.makes["zigbee"].app = zigbee_app()
+            self.assertEqual((await h.pair())["message"], "Connected to IKEA Bulb.")
+            self.assertEqual(z.permitted, [home.PAIRING, 0])
+            d = next(x for x in (await h.list())["devices"] if x["make"] == "Zigbee")
+            self.assertEqual((d["kind"], d["on"], d["level"]), ("light", False, 50))
+            await h.dim(d["id"], 30)
+            self.assertEqual((z.lamp[6], z.lamp[8]), (1, 76))
+            await h.switch(d["id"], False)
+            self.assertEqual(z.lamp[6], 0)
+        finally:
+            del os.environ["TAURUS_HOME_ZIGBEE"]
 
     async def test_a_missing_device_is_explained(self):
         h = home.Home()

@@ -4,7 +4,7 @@
 
 const voice = (() => {
   const VOICES = ['bella', 'nicole', 'warrior'];
-  let state = 'gone', spoken = 0, question = null, talking = false, doubt = null;
+  let state = 'gone', spoken = 0, question = null, talking = false, doubt = null, choosing = null;
   const remembered = (k, other) => { try { return localStorage.getItem(k) ?? other; } catch { return other; } };
   const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* Not remembered. */ } };
   const order = (o) => dispatchEvent(new CustomEvent('taurus-voice-order', { detail: JSON.stringify(o) }));
@@ -33,7 +33,14 @@ const voice = (() => {
 
   function hush() {
     order({ hush: true });
-    question = doubt = null;
+    question = doubt = choosing = null;
+  }
+
+  /** After a list was read out. The answer may be just "yes", "the second one" or a name. */
+  function whichOne(text, nearby, only) {
+    say(text);
+    if (only) doubt = only; else choosing = nearby;
+    order({ listen: true });
   }
 
   /** Reads a reply aloud while it is still being written, a sentence at a time. */
@@ -85,6 +92,13 @@ const voice = (() => {
       if (said === false) { say('All right.'); return; }
       if (said) { ai.spoken = true; await carryOut(orders); return; }
     }
+    const nearby = choosing;
+    choosing = null;
+    if (nearby && yesOrNo(text) === false) { say('All right.'); return; }
+    if (nearby && !/^\W*connect/i.test(text)) {
+      const r = understand(`connect ${text}`, { devices: [], bluetooth: [], nearby });
+      if (r?.orders || nearby.some((d) => d.needs === r?.unclear)) text = `Connect ${text.replace(/^./, (c) => c.toLowerCase())}`;
+    }
     const meant = understand(text, { devices: [], bluetooth: [] });
     if (meant?.stop) {
       hush();
@@ -95,8 +109,8 @@ const voice = (() => {
     const goal = text.match(/^(?:please )?(?:ask|tell|have|let) (?:the |my )?(?:master )?agents?(?: to)? (.+)/i);
     if (goal && !ai.agentsWorking && ai.status?.engine.state === 'ready') {
       openView('models');
-      say('Making a plan. Check it on the screen before it starts.');
-      makePlan(goal[1]);
+      say('On it.');
+      delegate(goal[1]);
       return;
     }
     if (ai.view !== 'chat' && !$('approval').open) openView('chat');
@@ -113,7 +127,7 @@ const voice = (() => {
     if (event.state) state = event.state;
     if (event.woke) core.pulse?.(1);
     if (event.heard) heard(event.heard);
-    if (event.nothing) { doubt = null; if (question) answer(''); }
+    if (event.nothing) { doubt = choosing = null; if (question) answer(''); }
     if (event.error) complain(event.error);
     if (event.named) named(event);
     if (event.unnamed) put($('namesay'), event.unnamed);
@@ -156,17 +170,22 @@ const voice = (() => {
   };
   order({ wake: remembered('wake', 'yes') === 'yes', voice: $('voicename').value, name: remembered('name', '') });
   show();
-  return { say, along, askAloud, didYouMean, hush, get state() { return state; } };
+  return { say, whichOne, along, askAloud, didYouMean, hush, get state() { return state; } };
 })();
 
 /** Carries out a plain order. False when the words are not one, or it is unclear to the AI too. */
 async function obey(text) {
-  if (!/\b(?:on|off?|dim|tim|brighten|set|put|turn|switch|make|change|lower|raise|louder|quieter|softer|mute|unmute|volume|(?:dis|re|this )?connect|unpair|drop)\b/i.test(text)) return false;
+  if (!/\b(?:on|off?|dim|tim|brighten|set|put|turn|switch|make|change|lower|raise|louder|quieter|softer|mute|unmute|volume|find|scan|search|look|discover|detect|devices?|gadgets?|(?:dis|re|this )?connect|unpair|drop)\b/i.test(text)) return false;
   const known = { devices: [], bluetooth: [] };
   const relative = /\b(?:dim|brighten)\b/i.test(text) && !/\d|per ?cent|\bhalf\b|\bfull\b/i.test(text);
   // Only what the words could be about is looked up.
-  if (/connect|unpair|drop/i.test(text)) known.bluetooth = (await read('bluetooth.known').catch(() => null))?.devices ?? [];
-  else known.devices = (await read(relative ? 'home.list' : 'home.known').catch(() => null))?.devices ?? [];
+  const search = understand(text, { ...known, nearby: [] });
+  if (search?.find) { await lookAround(text, search.find); return true; }
+  const linking = /connect|unpair|drop/i.test(text);
+  const [smart, wireless] = await Promise.all([read(relative ? 'home.list' : 'home.known'), linking ? read('bluetooth.known') : null].map((p) => Promise.resolve(p).catch(() => null)));
+  known.devices = (smart?.devices ?? []).filter((d) => d.added !== false);
+  known.bluetooth = wireless?.devices ?? [];
+  known.nearby = linking ? stillNearby(smart?.devices ?? [], known.bluetooth) : [];
   let meant = understand(text, known);
   if (!meant) {
     // "Turn off the lamp and set the volume to 20": only when every part is a plain order.

@@ -96,6 +96,13 @@ class AgentList(unittest.TestCase):
         with self.assertRaises(ai.Problem):
             agents.save(good)
 
+    def test_new_agents_join_a_changed_list_once(self):
+        (ai.STATE / "agents.json").write_text(json.dumps({"agents": [ai.FIRST_AGENTS[0]]}))
+        agents = ai.Agents()
+        self.assertEqual([a["id"] for a in agents.describe()], ["system", "home"])
+        agents.delete("home")
+        self.assertEqual([a["id"] for a in ai.Agents().describe()], ["system"])
+
     def test_a_damaged_list_is_kept_aside(self):
         (ai.STATE / "agents.json").write_text("{oops")
         self.assertEqual(len(ai.Agents().describe()), len(ai.FIRST_AGENTS))

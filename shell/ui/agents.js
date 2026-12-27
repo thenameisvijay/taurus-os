@@ -86,6 +86,7 @@ async function runMission(m) {
         if (m.stopped) return;
         team.last[step.agent] = `${step.task} (${STATES[step.state].toLowerCase()})`;
         if (step.state === 'done') break;
+        if (m.byVoice) break;   // Nobody may be at the screen. What went wrong is said at the end instead.
         // A person decides what happens after a refusal or a problem, not the AI.
         setWorking(false);
         m.phase = 'stuck';
@@ -194,12 +195,14 @@ function masterState(m) {
   if (!m) return 'Ready';
   if (m.phase === 'done') return m.stopped ? 'Stopped' : 'Finished';
   if (m.paused && m.phase === 'running') return m.note === 'Paused' ? 'Paused' : 'Pausing after this reply';
+  if (m.looking) return 'Agents are looking around';
   const at = m.steps.findIndex((s) => ['working', 'asking'].includes(s.state));
   return m.note || PHASES[m.phase] || `Running step ${Math.max(at, 0) + 1} of ${m.steps.length}`;
 }
 
 function missionKeys(m) {
   const stop = ['Stop', 'plain', () => stopMission(m)];
+  if (m.looking && m.phase === 'running') return [stop];
   const clear = () => { team.mission = null; teamError(null); renderMission(); $('goal').focus(); };
   if (m.phase === 'planning') return [stop];
   if (m.phase === 'review') {

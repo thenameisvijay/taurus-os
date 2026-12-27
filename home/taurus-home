@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Taurus OS smart home: finds and switches plugs and lights on the home network.
+"""Taurus OS smart home: finds and switches plugs, switches and lights at home.
 
 Talks to devices directly, without anybody's cloud. systemd starts it when something asks and
 it stops itself when idle, so it costs nothing in between. taurusd reaches it over a private socket.
@@ -7,7 +7,10 @@ it stops itself when idle, so it costs nothing in between. taurusd reaches it ov
 To support another make, add a class like Wiz below and list it in MAKES.
 """
 import asyncio
+import contextlib
+import glob
 import importlib
+import ipaddress
 import json
 import os
 import pathlib
@@ -22,6 +25,14 @@ STATE = pathlib.Path(os.environ.get("TAURUS_HOME_STATE", "/var/lib/taurus-home")
 IDLE = 300
 LOOK = 5      # Seconds to wait for devices to answer.
 QUICK = 4     # Seconds one device may take to answer.
+PAIRING = 50  # Seconds a Zigbee device has to join.
+# Why a device that was found cannot be used yet, and what the person can do about it.
+NEEDS = {
+    "account": "needs your TP-Link account. Enter the email and password of the Tapo app in Smart home, then look again",
+    "wrong": "did not accept the TP-Link account. Check the email and password in Smart home. Capital letters in the email count",
+    "blocked": "does not let other apps in. In the Tapo app, open Me, Third-Party Services, Third-Party Compatibility, and switch it on. Then look again",
+    "key": "needs its Tuya key. Get the keys in Smart home, then look again",
+}
 
 
 class Problem(Exception):
@@ -42,28 +53,59 @@ class Kasa:
 
     async def find(self):
         import kasa
-        found, locked = [], []
+        found, raw = [], {}
+
+        def heard(answer):
+            raw[answer["meta"]["ip"]] = answer["discovery_response"].get("result", {})
+
+        def waiting(host, why):
+            """Listed anyway, with what it needs: a device that silently goes missing helps nobody."""
+            about = raw.get(host, {})
+            model = tidy(about.get("device_model", "")).split("(")[0]
+            make = "Tapo" if "TAPO" in str(about.get("device_type", "")).upper() else "Kasa"
+            found.append({"id": f"kasa-at-{clean(about.get('mac') or host)}", "name": f"{make} {model}".strip(), "address": host,
+                          "light": model.startswith("L"), "dim": False, "needs": why})
 
         async def seen(device):
             try:
                 await device.update()
-                found.append(await self.about(device))
+                found.extend(self.about(device))
             except kasa.AuthenticationError:
-                locked.append(device.host)
+                waiting(device.host, "wrong" if self.account() else "account")
             except Exception as e:   # One odd device must not hide the others.
                 print(f"kasa {device.host}: {e!r}", file=sys.stderr)
+                if device.host in raw:
+                    waiting(device.host, "blocked" if self.account() else "account")
             finally:
                 await device.disconnect()
 
-        await kasa.Discover.discover(target=self.home.everyone, on_discovered=seen, discovery_timeout=LOOK, credentials=self.account())
-        if locked:
-            self.home.notes.append(f"{len(locked)} TP-Link device{'s need' if len(locked) > 1 else ' needs'} your TP-Link account. Enter it below.")
-        return found
+        async def refused(e):
+            print(f"kasa {e.host}: {e}", file=sys.stderr)
+            # Cameras and vacuum cleaners answer too, but there is nothing here to switch.
+            if e.host in raw and re.search("PLUG|SWITCH|BULB|HUB", str(raw[e.host].get("device_type", "")).upper()):
+                waiting(e.host, "blocked")
 
-    async def about(self, device):
+        options = {"on_discovered_raw": heard, "credentials": self.account()}
+        ask = {**options, "on_discovered": seen, "on_unsupported": refused, "discovery_timeout": LOOK}
+        await asyncio.gather(*(kasa.Discover.discover(target=t, **ask) for t in self.home.everywhere()), return_exceptions=True)
+        if not raw and not found:
+            # Many mesh and guest networks do not pass on a call to everyone, so each address is asked by itself.
+            async def single(host):
+                with contextlib.suppress(kasa.KasaException):
+                    if device := await kasa.Discover.discover_single(host, discovery_timeout=3, on_unsupported=refused, **options):
+                        await seen(device)
+            await asyncio.gather(*map(single, self.home.neighbours()))
+        return list({d["id"]: d for d in found}.values())   # A device may have answered on two networks.
+
+    def about(self, device):
+        """What can be switched: the device, or each socket of a strip and each switch of a hub."""
         config = device.config.to_dict_control_credentials(exclude_credentials=True)
-        return {"id": f"kasa-{clean(device.device_id)}", "name": device.alias or device.model, "address": device.host, "config": config,
-                "light": device.device_type.value in ("bulb", "dimmer", "lightstrip"), "dim": self.light(device) is not None}
+        kinds = ("plug", "bulb", "wallswitch", "stripsocket", "dimmer", "lightstrip", "fan")
+        for d in device.children or [device]:
+            if d.device_type.value in kinds:
+                yield {"id": f"kasa-{clean(d.device_id)}", "name": d.alias or d.model, "address": device.host, "config": config,
+                       "child": d.device_id if d is not device else None,
+                       "light": d.device_type.value in ("bulb", "dimmer", "lightstrip"), "dim": self.light(d) is not None}
 
     @staticmethod
     def light(device):
@@ -80,12 +122,13 @@ class Kasa:
         except kasa.AuthenticationError:
             raise Problem(f"{d['name']} did not accept the TP-Link account.") from None
         try:
+            part = next(c for c in device.children if c.device_id == d["child"]) if d.get("child") else device
             if do:
-                await do(device)
+                await do(part)
                 await device.update()
-            light = self.light(device)
-            return {"on": device.is_on, "level": light.brightness if light else None}
-        except kasa.KasaException as e:
+            light = self.light(part)
+            return {"on": part.is_on, "level": light.brightness if light else None}
+        except (kasa.KasaException, StopIteration) as e:
             raise OSError(str(e)) from e
         finally:
             await device.disconnect()
@@ -257,7 +300,190 @@ class Hue(Web):
         return await self.read(d)
 
 
-MAKES = {"kasa": Kasa, "wiz": Wiz, "shelly": Shelly, "hue": Hue}
+class Tuya:
+    """Tuya and Smart Life plugs, switches and lights, through tinytuya. They announce themselves, but only obey
+    someone who has their key. The keys come from the person's Tuya account once; see `keys` below."""
+    make = "Tuya"
+    LIGHTS = {"dj", "dd", "fwd", "dc", "xdd", "tgq", "tgkg"}
+
+    def __init__(self, home):
+        self.home = home
+
+    async def heard(self):
+        import tinytuya
+        found = {}
+
+        class Listener(asyncio.DatagramProtocol):
+            def datagram_received(self, data, _address):
+                with contextlib.suppress(Exception):   # Anyone can send anything to an open port.
+                    d = json.loads(tinytuya.decrypt_udp(data))
+                    found[str(d["gwId"])] = {"address": str(d["ip"]), "version": str(d.get("version", "3.3"))}
+
+        loop, open_ = asyncio.get_running_loop(), []
+        for port in (6666, 6667, 7000):
+            with contextlib.suppress(OSError):
+                open_.append((await loop.create_datagram_endpoint(Listener, local_addr=("0.0.0.0", port), reuse_port=True))[0])
+        # The newest ones speak only when asked.
+        for address, network in self.home.networks():
+            with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                s.bind((address, 0))
+                hello = tinytuya.TuyaMessage(0, tinytuya.REQ_DEVINFO, None, json.dumps({"from": "app", "ip": address}).encode(), 0, True, tinytuya.PREFIX_6699_VALUE, True)
+                s.sendto(tinytuya.pack_message(hello, hmac_key=tinytuya.udpkey), (str(network.broadcast_address), 7000))
+        await asyncio.sleep(LOOK + 1)   # They speak every five seconds or so.
+        for transport in open_:
+            transport.close()
+        return found
+
+    async def find(self):
+        keys, found = self.home.saved["accounts"].get("tuya", {}), []
+
+        async def one(i, d):
+            known = keys.get(i)
+            name = known["name"] if known else ""
+            try:
+                state = await self.talk({**d, "gid": i, "name": name}) if known else None
+            except (OSError, Problem) as e:
+                print(f"tuya {d['address']}: {e}", file=sys.stderr)
+                state = None
+            if state is None:
+                found.append({"id": f"tuya-at-{clean(i)}", "name": name or f"Tuya device {i[-4:]}", **d, "gid": i, "light": False, "dim": False, "needs": "key"})
+                return
+            if known["category"] in self.LIGHTS or "20" in state:
+                power = "20" if "20" in state else "1"
+                bright = next((k for k in (("22",) if power == "20" else ("2", "3")) if type(state.get(k)) is int), None)
+                found.append({"id": f"tuya-{clean(i)}-{power}", "name": name, **d, "gid": i, "power": power, "bright": bright,
+                              "most": 1000 if power == "20" or known["category"] in ("tgq", "tgkg") else 255, "light": True, "dim": bright is not None})
+                return
+            parts = [k for k in "123456" if type(state.get(k)) is bool]
+            for k in parts:
+                found.append({"id": f"tuya-{clean(i)}-{k}", "name": name if len(parts) == 1 else f"{name} {k}", **d, "gid": i, "power": k, "light": False, "dim": False})
+
+        await asyncio.gather(*(one(i, d) for i, d in (await self.heard()).items()))
+        return found
+
+    async def talk(self, d, **change):
+        """Sets some values, if any, and returns them all."""
+        import tinytuya
+        key = self.home.saved["accounts"].get("tuya", {}).get(d["gid"])
+        if not key:
+            raise Problem(f"{d['name']} {NEEDS['key']}.")
+
+        def go():
+            device = tinytuya.Device(d["gid"], d["address"], key["key"], version=float(d["version"]), connection_timeout=3, connection_retry_limit=1, connection_retry_delay=0)
+            try:
+                if change:
+                    done = device.set_multiple_values(change) if len(change) > 1 else device.set_value(*next(iter(change.items())))
+                    if done and done.get("Error"):
+                        raise OSError(done["Error"])
+                state = device.status() or {}
+                if "dps" not in state:
+                    raise OSError(state.get("Error", "no state"))
+                return state["dps"]
+            finally:
+                device.close()
+        return await asyncio.to_thread(go)
+
+    async def read(self, d, **change):
+        state = await self.talk(d, **change)
+        return {"on": bool(state[d["power"]]), "level": max(1, round(100 * state[d["bright"]] / d["most"])) if d["dim"] and d["bright"] in state else None}
+
+    async def switch(self, d, on):
+        return await self.read(d, **{d["power"]: on})
+
+    async def dim(self, d, level):
+        return await self.read(d, **{d["power"]: True, d["bright"]: max(10 if d["most"] == 1000 else 25, round(level * d["most"] / 100))})
+
+
+class Zigbee:
+    """Zigbee plugs, switches and lights, through zigpy and a USB radio. Taurus OS is the hub: no maker's box is needed."""
+    make = "Zigbee"
+    RADIOS = re.compile(r"zigbee|sonoff|itead|zbt|skyconnect|nabu|cc2[56]|slae|zzh|slzb|cp210", re.I)
+
+    def __init__(self, home):
+        self.home, self.app, self.starting = home, None, asyncio.Lock()
+
+    @classmethod
+    def radio(cls):
+        chosen = os.environ.get("TAURUS_HOME_ZIGBEE")
+        return chosen or next((p for p in sorted(glob.glob("/dev/serial/by-id/*")) if cls.RADIOS.search(p)), None)
+
+    async def start(self):
+        async with self.starting:
+            if self.app:
+                return self.app
+            path = self.radio()
+            if not path:
+                raise Problem("Zigbee needs a USB Zigbee radio, such as a Sonoff Zigbee 3.0 dongle. None is plugged in.")
+            # Two families of radio chips. The name tells which is likelier, and saves some seconds.
+            kinds = ["zigpy_znp.zigbee.application", "bellows.zigbee.application"]
+            if re.search(r"v2|zbt|skyconnect|nabu|dongle[-_]e|ember|efr", path, re.I):
+                kinds.reverse()
+            for kind in kinds:
+                radio = importlib.import_module(kind).ControllerApplication
+                if port := await radio.probe({"path": path}):
+                    self.app = await radio.new(self.config(port), auto_form=True)
+                    return self.app
+            raise Problem("The Zigbee radio did not answer. Unplug it, plug it in again, and look again.")
+
+    @staticmethod
+    def config(port):
+        return {"device": port, "database_path": str(STATE / "zigbee.db"), "ota": {"enabled": False}, "topology_scan_enabled": False}
+
+    async def find(self):
+        if not self.radio():
+            return []
+        app, found = await self.start(), []
+        for device in app.devices.values():
+            parts = [(n, e) for n, e in device.endpoints.items() if n and 6 in e.in_clusters]
+            for n, e in parts:
+                name = tidy(f"{device.manufacturer or ''} {device.model or ''}")
+                light = 8 in e.in_clusters
+                found.append({"id": f"zigbee-{clean(device.ieee)}-{n}", "name": name + (f" {n}" if name and len(parts) > 1 else ""), "address": str(device.ieee), "part": n, "light": light, "dim": light})
+        return found
+
+    async def pair(self):
+        """Lets new devices join for a while. Returns once one has."""
+        app, joined = await self.start(), asyncio.Event()
+
+        class Joined:
+            def device_initialized(self, _device):
+                joined.set()
+        listener = Joined()
+        app.add_listener(listener)
+        try:
+            await app.permit(PAIRING)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(joined.wait(), PAIRING)
+            return joined.is_set()
+        finally:
+            app.remove_listener(listener)
+            await app.permit(0)   # Nobody else gets in afterwards.
+
+    async def use(self, d, do=None):
+        import zigpy.exceptions
+        app = await self.start()
+        try:
+            e = next(x for x in app.devices.values() if str(x.ieee) == d["address"]).endpoints[d["part"]]
+            if do:
+                await do(e.in_clusters)
+            on = (await e.in_clusters[6].read_attributes(["on_off"]))[0]["on_off"]
+            level = (await e.in_clusters[8].read_attributes(["current_level"]))[0].get("current_level") if d["dim"] else None
+            return {"on": bool(on), "level": max(1, round(level / 2.54)) if level is not None else None}
+        except (zigpy.exceptions.ZigbeeException, StopIteration) as e:
+            raise OSError(repr(e)) from e
+
+    async def read(self, d):
+        return await self.use(d)
+
+    async def switch(self, d, on):
+        return await self.use(d, lambda c: c[6].on() if on else c[6].off())
+
+    async def dim(self, d, level):
+        return await self.use(d, lambda c: c[8].move_to_level_with_on_off(max(1, round(level * 2.54)), 0))
+
+
+MAKES = {"kasa": Kasa, "wiz": Wiz, "shelly": Shelly, "hue": Hue, "tuya": Tuya, "zigbee": Zigbee}
 
 
 def clean(text):
@@ -284,6 +510,27 @@ class Home:
         with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(self.saved, f)
         new.replace(self.file)
+
+    def networks(self):
+        """This device's own addresses, with the private networks they are on."""
+        import ifaddr
+        out = []
+        for ip in (ip for a in ifaddr.get_adapters() for ip in a.ips if ip.is_IPv4):
+            i = ipaddress.ip_interface(f"{ip.ip}/{ip.network_prefix}")
+            if i.is_private and not i.is_loopback and not i.is_link_local and i.network.prefixlen < 31:
+                out.append((str(i.ip), i.network))
+        return out
+
+    def everywhere(self):
+        """Where to call out to everyone: with cable and Wi-Fi both in use, one call reaches only one of them."""
+        if self.everyone != "255.255.255.255":
+            return [self.everyone]
+        return sorted({self.everyone, *(str(n.broadcast_address) for _, n in self.networks())})
+
+    def neighbours(self):
+        if self.everyone != "255.255.255.255":
+            return []
+        return [str(h) for own, n in self.networks() if n.prefixlen >= 24 for h in n.hosts() if str(h) != own][:512]
 
     async def announced(self, *services, only=""):
         """Addresses of devices that announce themselves on the network."""
@@ -320,7 +567,7 @@ class Home:
     @staticmethod
     def load(i):
         """Loads the library for a device first. From an SD card that takes a while, which must not count as the device's silence."""
-        importlib.import_module({"kasa": "kasa", "wiz": "pywizlight"}.get(i.split("-")[0], "aiohttp"))
+        importlib.import_module({"kasa": "kasa", "wiz": "pywizlight", "tuya": "tinytuya", "zigbee": "zigpy"}.get(i.split("-")[0], "aiohttp"))
 
     async def careful(self, i, job):
         """Runs one request to a device; if it moved to another address, finds it again once."""
@@ -336,35 +583,40 @@ class Home:
                     raise Problem(f"{d['name']} did not answer. Check that it has power and is on the same network.") from None
 
     async def search(self, kinds):
+        """Asks all makes at once, so it takes as long as the slowest one. Returns the ids of what is there."""
         results = await asyncio.gather(*(self.makes[k].find() for k in kinds), return_exceptions=True)
-        count = 0
+        here = []
         for kind, found in zip(kinds, results):
             if isinstance(found, BaseException):
                 print(f"{kind}: {found!r}", file=sys.stderr)
                 continue
             for d in found:
-                count += 1
+                here.append(d["id"])
                 known = self.saved["devices"].get(d["id"], {})
                 name = known.get("own_name") or tidy(d["name"])
                 if not name:
                     sort = "Light" if d["light"] else "Plug"
                     taken = {x["name"] for i, x in self.saved["devices"].items() if i != d["id"]}
                     name = known.get("name") or next(n for n in (f"{sort} {i}" for i in range(1, 500)) if n not in taken)
-                self.saved["devices"][d["id"]] = {**d, "name": name, "make": self.makes[kind].make, **({"own_name": known["own_name"]} if "own_name" in known else {})}
+                self.saved["devices"][d["id"]] = {**d, "name": name, "make": self.makes[kind].make, "added": known.get("added", bool(known)), **({"own_name": known["own_name"]} if "own_name" in known else {})}
         self.save()
-        return count
+        return here
 
     def shown(self, i, state=None, error=None):
         d = self.saved["devices"][i]
         return {"id": i, "name": d["name"], "make": d["make"], "kind": "light" if d["light"] else "plug", "can_dim": d["dim"],
-                "on": state["on"] if state else None, "level": state["level"] if state else None, "reachable": error is None}
+                "on": state["on"] if state else None, "level": state["level"] if state else None, "reachable": error is None,
+                "added": d.get("added", True), "needs": f"{d['name']} {NEEDS[d['needs']]}." if d.get("needs") else None}
 
     async def list(self):
-        for i in self.saved["devices"]:
-            self.load(i)
+        for i, d in self.saved["devices"].items():
+            if d.get("added", True):
+                self.load(i)
 
         async def one(i):
             d, make = self.get(i)
+            if not d.get("added", True):
+                return self.shown(i)
             try:
                 return self.shown(i, await asyncio.wait_for(make.read(d), QUICK))
             except Exception as e:
@@ -378,17 +630,57 @@ class Home:
 
     async def find(self):
         self.notes = []
-        count = await self.search(list(self.makes))
-        return {"message": " ".join([f"Found {count} device{'' if count == 1 else 's'}.", *self.notes])}
+        here = await self.search(list(self.makes))
+        # What was nearby last time, was never connected and is gone now, is forgotten.
+        for i in [i for i, d in self.saved["devices"].items() if not d.get("added", True) and i not in here]:
+            del self.saved["devices"][i]
+        self.save()
+        waiting = sum("needs" in self.saved["devices"][i] for i in here)
+        if waiting:
+            self.notes.append(f"{waiting} need{'s' if waiting == 1 else ''} something first. See below.")
+        return {"message": " ".join([f"Found {len(here)} device{'' if len(here) == 1 else 's'}.", *self.notes]),
+                "devices": [self.shown(i) for i in here], "notes": self.notes}
+
+    async def connect(self, device):
+        d = self.get(device)[0]
+        if d.get("needs"):
+            raise Problem(f"{d['name']} {NEEDS[d['needs']]}.")
+        state = await self.careful(device, lambda m, x: m.read(x))
+        self.get(device)[0]["added"] = True
+        self.save()
+        return {"message": f"Connected to {d['name']}. It is {'on' if state['on'] else 'off'}.", "undo": {"device": device}}
+
+    async def disconnect(self, device):
+        d = self.get(device)[0]
+        d["added"] = False
+        self.save()
+        return {"message": f"Disconnected from {d['name']}.", "undo": {"device": device}}
+
+    async def pair(self):
+        if not await self.makes["zigbee"].pair():
+            raise Problem("No Zigbee device joined. Hold its button until its light blinks, keep it near, and try again.")
+        before = set(self.saved["devices"])
+        new = [i for i in await self.search(["zigbee"]) if i not in before]
+        for i in new:
+            self.saved["devices"][i]["added"] = True
+        self.save()
+        names = ", ".join(self.saved["devices"][i]["name"] for i in new)
+        return {"message": f"Connected to {names}." if new else "A Zigbee device joined, but it has nothing to switch."}
+
+    def usable(self, device):
+        d = self.get(device)[0]
+        if not d.get("added", True):
+            raise Problem(f"{d['name']} is not connected yet. Connect it first.")
+        return d
 
     async def switch(self, device, on):
-        d = self.get(device)[0]
+        d = self.usable(device)
         before = await self.careful(device, lambda m, x: m.read(x))
         await self.careful(device, lambda m, x: m.switch(x, on))
         return {"message": f"{d['name']} is {'on' if on else 'off'}.", "undo": {"device": device, "on": before["on"]}}
 
     async def dim(self, device, level):
-        d = self.get(device)[0]
+        d = self.usable(device)
         if not d["dim"]:
             raise Problem(f"{d['name']} can only be switched on and off.")
         before = await self.careful(device, lambda m, x: m.read(x))
@@ -415,7 +707,59 @@ class Home:
     async def account(self, user, password):
         self.saved["accounts"]["tplink"] = {"user": user, "password": password}
         self.save()
-        return {"message": "Saved on this device. Now look for devices again."}
+        return {"message": "Saved on this device."}
+
+    async def tuya(self, region, key, secret):
+        """Fetches the keys once. This service cannot reach the internet, so a second one asks and hands them over."""
+        try:
+            reader, writer = await asyncio.open_unix_connection(os.environ.get("TAURUS_HOME_KEYS", "/run/taurus-home/keys.sock"), limit=2 ** 20)
+            writer.write(json.dumps({"region": region, "key": key, "secret": secret}).encode() + b"\n")
+            answer = json.loads(await asyncio.wait_for(reader.readline(), 50))
+            writer.close()
+        except (OSError, ValueError, asyncio.TimeoutError):
+            raise Problem("Tuya did not answer. Check the internet connection and try again.") from None
+        if "error" in answer:
+            raise Problem(answer["error"])
+        self.saved["accounts"].setdefault("tuya", {}).update(answer["keys"])
+        self.save()
+        n = len(answer["keys"])
+        return {"message": f"Got the key{'' if n == 1 else 's'} of {n} device{'' if n == 1 else 's'}. The account itself was not kept."}
+
+
+def fetch_keys(region, key, secret):
+    import tinytuya
+    cloud = tinytuya.Cloud(apiRegion=region, apiKey=key, apiSecret=secret)
+    if cloud.error:
+        return {"error": "Tuya did not accept that. Check the region, the access ID and the secret."}
+    answer = cloud.getdevices(verbose=True)
+    if not answer.get("success", True):
+        return {"error": f"Tuya refused: {tidy(answer.get('msg', 'no reason given'))}. Check that the project is active and in the right region."}
+    keys = {str(d["id"]): {"name": tidy(d.get("name", "")), "key": d["local_key"], "category": str(d.get("category", ""))}
+            for d in answer["result"] if d.get("id") and d.get("local_key")}
+    return {"keys": keys} if keys else {"error": "Tuya knows no devices for that project. Link your Smart Life or Tuya app to it first."}
+
+
+async def serve_keys(listener):
+    """The only part that reaches the internet. It keeps nothing, sees no devices, and ends after one request."""
+    done = asyncio.Event()
+
+    async def answer(reader, writer):
+        try:
+            request = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            out = await asyncio.wait_for(asyncio.to_thread(fetch_keys, request["region"], request["key"], request["secret"]), 45)
+        except Exception as e:
+            print(f"keys: {type(e).__name__}", file=sys.stderr)   # The message could hold the secret.
+            out = {"error": "Tuya could not be reached. Check the internet connection and try again."}
+        with contextlib.suppress(OSError):
+            writer.write(json.dumps(out).encode() + b"\n")
+            await writer.drain()
+            writer.close()
+        done.set()
+
+    async with await asyncio.start_unix_server(answer, sock=listener, cleanup_socket=False):
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(done.wait(), 60)
+        await asyncio.sleep(0.2)
 
 
 async def serve(home, listener):
@@ -427,9 +771,10 @@ async def serve(home, listener):
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 5))
             what, args = request["do"], request.get("args", {})
-            if what not in ("list", "known", "find", "switch", "dim", "rename", "forget", "account"):
+            if what not in ("list", "known", "find", "switch", "dim", "rename", "forget", "account", "connect", "disconnect", "pair", "tuya"):
                 raise Problem("Unknown request.")
-            async with home.lock:
+            # Waiting for a Zigbee device to join, or for Tuya, must not hold up the light switch.
+            async with contextlib.nullcontext() if what in ("pair", "tuya") else home.lock:
                 out = await getattr(home, what)(**args)
         except Problem as e:
             out = {"error": str(e)}
@@ -444,20 +789,32 @@ async def serve(home, listener):
             pass
         last, active = time.monotonic(), active - 1
 
-    async with await asyncio.start_unix_server(answer, sock=listener):
-        while active or time.monotonic() - last < IDLE:
+    async with await asyncio.start_unix_server(answer, sock=listener, cleanup_socket=False):
+        if any(i.startswith("zigbee-") for i in home.saved["devices"]) and Zigbee.radio():
+            starting = asyncio.create_task(home.makes["zigbee"].start())   # The first order then need not wait for the radio.
+            starting.add_done_callback(lambda t: t.exception() and print(f"zigbee: {t.exception()!r}", file=sys.stderr))
+        # A Zigbee hub has to stay up for its devices. Everything else can sleep.
+        while active or time.monotonic() - last < IDLE or home.makes["zigbee"].app:
             await asyncio.sleep(5)
+            zigbee = home.makes["zigbee"]
+            if zigbee.app and not zigbee.radio():   # Unplugged.
+                break
+
+
+async def start(listener):
+    await serve(Home(), listener)
 
 
 def main():
+    keys = "keys" in sys.argv
     if os.environ.get("LISTEN_FDS") == "1":
         listener = socket.socket(fileno=3)
     else:   # By hand, for development.
-        path = sys.argv[1]
+        path = sys.argv[-1]
         pathlib.Path(path).unlink(missing_ok=True)
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(path)
-    asyncio.run(serve(Home(), listener))
+    asyncio.run(serve_keys(listener) if keys else start(listener))
 
 
 if __name__ == "__main__":

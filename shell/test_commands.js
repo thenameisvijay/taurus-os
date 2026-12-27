@@ -34,6 +34,27 @@ test('orders, as people and the recogniser write them', () => {
   ]) assert.equal(short(text), want, text);
 });
 
+test('looks around', () => {
+  const both = '{"find":["home","bluetooth"]}', smart = '{"find":["home"]}', blue = '{"find":["bluetooth"]}';
+  for (const [text, want] of [
+    ['Find the smart devices around me', both], ['find all the devices that are around me.', both], ['Can you find the devices around me and read out everything?', both], ['Scan for devices', both],
+    ['What devices are nearby?', both], ['Look for smart plugs', smart], ['Find my Tapo switch', smart], ['Search for Zigbee devices', smart], ['Find Bluetooth devices', blue], ['Scan for smart Bluetooth devices', both],
+  ]) assert.equal(short(text), want, text);
+  for (const text of ['Find a device to open wine bottles', 'Find the files on this device', 'Which device should I buy', 'What smart devices are worth it', 'Look at the stars around me', 'List my smart devices']) assert.equal(understand(text, known), null, text);
+});
+
+test('connects from the list that was read out', () => {
+  const k = { ...known, nearby: [{ id: 'd', name: 'Desk strip', kind: 'plug', needs: null }, { address: 'H', name: 'JBL Flip', kind: '' }, { id: 't', name: 'Tapo S505', kind: 'plug', needs: 'Tapo S505 needs your account.' }] };
+  for (const [text, want] of [
+    ['Connect the first one', 'home.connect d'], ['Connect to the second one.', 'bluetooth.connect H'], ['connect number two', 'bluetooth.connect H'], ['Connect the desk strip', 'home.connect d'],
+    ['Connect to the JBL', 'bluetooth.connect H'], ['Connect all of them', 'home.connect d; bluetooth.connect H'], ['Connect the soundbar', 'bluetooth.connect S'], ['Disconnect the heater', 'home.disconnect h'],
+    ['Connect the ninth one', 'unclear'], ['Connect it', 'unclear'],
+  ]) assert.equal(short(text, k), want, text);
+  assert.equal(understand('Connect the Tapo', k).unclear, 'Tapo S505 needs your account.');
+  assert.equal(short('Connect it', { ...known, nearby: [k.nearby[0]] }), 'home.connect d');
+  assert.match(understand('Connect the heater', k).unclear, /already/);
+});
+
 test('asks instead of guessing', () => {
   assert.equal(understand('Turn on the kitchen flood', known).maybe, 'Kitchen plug');
   assert.equal(understand('Turn off the luge', known).maybe, 'Kitchen plug');

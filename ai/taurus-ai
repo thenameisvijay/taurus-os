@@ -76,6 +76,8 @@ FIRST_AGENTS = [
      "actions": ["system.status", "system.problems"], "enabled": True},
     {"id": "network", "name": "Network agent", "job": "Checks the internet connection and switches Wi-Fi or Bluetooth on and off.",
      "actions": ["network.status", "wifi.power", "bluetooth.power"], "enabled": True},
+    {"id": "home", "name": "Smart home agent", "job": "Looks for smart plugs, switches and lights at home, and tells which are on.",
+     "actions": ["home.find", "home.list"], "enabled": True},
     {"id": "files", "name": "Files agent", "job": "Looks in the user's folders and moves unwanted files to the trash.",
      "actions": ["files.list", "files.trash"], "enabled": True},
     {"id": "sound", "name": "Sound agent", "job": "Changes the speaker volume and mutes the sound.", "actions": ["sound.volume", "sound.mute"], "enabled": True},
@@ -171,7 +173,12 @@ class Agents:
         self.path = STATE / "agents.json"
         self.lock = threading.Lock()
         try:
-            self.all = [self.check(a, a["id"]) for a in json.loads(self.path.read_text())["agents"]]
+            stored = json.loads(self.path.read_text())
+            self.all = [self.check(a, a["id"]) for a in stored["agents"]]
+            # Agents that came with an update join a list the person has changed. One they deleted stays deleted.
+            seen = {*stored.get("offered", ["system", "network", "files", "sound", "writer"]), *(a["id"] for a in self.all)}
+            names = {a["name"].lower() for a in self.all}
+            self.all += [dict(a) for a in FIRST_AGENTS if a["id"] not in seen and a["name"].lower() not in names][:max(0, MAX_AGENTS - len(self.all))]
         except FileNotFoundError:
             self.all = [dict(a) for a in FIRST_AGENTS]
         except (OSError, ValueError, KeyError, TypeError, Problem) as e:
@@ -229,7 +236,7 @@ class Agents:
             self._store([a for a in self.all if a["id"] != agent_id])
 
     def _store(self, agents):
-        write_atomically(self.path, json.dumps({"agents": agents}, indent=1))
+        write_atomically(self.path, json.dumps({"agents": agents, "offered": [a["id"] for a in FIRST_AGENTS]}, indent=1))
         self.all = agents
 
 

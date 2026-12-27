@@ -1,0 +1,10 @@
+[Unit]
+Description=Taurus OS, Tuya keys, started when needed
+
+[Socket]
+ListenStream=/run/taurus-home/keys.sock
+SocketUser=taurus-home
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target
