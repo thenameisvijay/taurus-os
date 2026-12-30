@@ -24,6 +24,17 @@
 
 Not protected: any program already running as the logged-in user can call the API, and so could approve an action. Extension programs can run as that user or as root, so install only extensions you trust.
 
+## Protection
+
+- **Firewall** (`15-protection`): nothing on the network can open a connection to this device, except SSH if the person switches it on. Smart devices answer a call sent to everyone, which the kernel cannot match to a request, so their ports are listed in `firewall.nft`. A new kind of smart device may need its port added there. To open a port, see the top of that file.
+- **Security fixes** from Debian install by themselves, once a day at low priority. Everything else, including the Raspberry Pi kernel, waits for `sudo apt update && sudo apt full-upgrade`. The device never restarts by itself.
+- **Memory limits** need `cgroup_enable=memory`: the Pi 5's device tree switches them off, and systemd then ignores every `MemoryMax` without a word. The System screen checks this.
+- **When memory runs short**, `systemd-oomd` stops the AI service before the device crawls to a halt. It may stop nothing else. The model is then not loaded again until the person starts one.
+- **Hangs**: the Pi's hardware watchdog restarts a frozen device, and systemd restarts `taurusd` if it stops answering its own requests for two minutes.
+- **Services** may use only ordinary system calls, cannot make namespaces or set-user-id files, and cannot change the clock or read the kernel log. The AI engine is built with stack protection, because it reads files from the internet.
+
+Not done: secure boot, disk encryption, a screen lock and backups.
+
 ## How an action happens
 
 1. The model picks one capability and its arguments. `taurus-ai` can only pass that suggestion on; it cannot reach the API.
@@ -107,7 +118,7 @@ Tuya devices need a key that only Tuya hands out. `taurus-home-keys` is a separa
 ## Known constraints
 
 - The standard Pi kernel configuration (`rpi-6.18.y`, checked 2026-12-24) does not enable `sched_ext`. AI-guided scheduling needs our own kernel build; cgroup weights are the option without one.
-- Memory-pressure tracking is off by default there; the `20-boot` module turns it on.
+- Memory-pressure tracking and memory limits are off by default there; the `20-boot` module turns them on. The emulator uses Debian's kernel, where both work, so check them on a real Pi.
 - Published Pi 5 benchmarks show text generation peaking at 2 threads. The engine uses 2 for generation, leaving 2 cores for the desktop, and 4 for reading the prompt.
 
 ## Where change is expected

@@ -130,6 +130,20 @@ elif name in ("region.set", "system.set-timezone"):
     link = root / "etc/localtime"
     link.unlink(missing_ok=True)
     link.symlink_to(f"/usr/share/zoneinfo/{s['zone']}")
+elif name in ("system.health", "system.problems"):
+    out = {"checks": [{"name": n, "state": t, "text": x} for n, t, x in (
+        ("Services", "ok", "Everything that should run is running."), ("Memory limits", "ok", "The AI cannot take the memory the desktop needs."),
+        ("Firewall", "ok", "Other devices cannot open connections to this one."), ("Security updates", "ok", "Checked today."),
+        ("SD card", "unknown", "Could not be checked."), ("Power supply", "warn", "Not enough power. Use the official 27 W supply."))]}
+    if name == "system.problems":
+        out = {"failed_services": [], "warnings": ["Power supply: Not enough power. Use the official 27 W supply."]}
+elif name == "system.programs":
+    rows = [(900, "llama-server", "AI model", "Running", 48.2, 1310, False), (1200, "WebKitWebProces", "Desktop page", "Running", 6.1, 145, False),
+            (1300, "taurus-voice", "Voice", "Waiting", 1.4, 570, False), (2100, "foot", "Terminal", "Waiting", 0.0, 34, True), (2200, "python3", "python3", "Paused", 0.0, 21, True)]
+    out = {"count": len(rows), "programs": [dict(zip(("id", "name", "label", "state", "processor_percent", "memory_mb", "can_end"), r)) for r in rows if r[0] not in s.get("ended", [])]}
+elif name == "system.end-program":
+    s.setdefault("ended", []).append(int(args[0]))
+    out = {"message": f"{args[1]} was ended."}
 elif name in ("system.restart", "system.shutdown"):
     out = {"message": "The simulator does not restart or shut down."}
 file.write_text(json.dumps(s))

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>System</title><style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: clamp(20px, 5vmin, 64px); background: #0d0b12; color: #f1ecf5; font: 15px/1.5 B612, system-ui, sans-serif; }
+h1 { margin: 0 0 8px; font-size: 34px; } h2 { margin: 0; font-size: 20px; } p { margin: 0; color: #a99fb8; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 40px 56px; margin-top: 32px; }
+ul { list-style: none; margin: 14px 0 0; padding: 0; }
+li { display: flex; align-items: baseline; gap: 14px; padding: 11px 0; border-top: 1px solid #352c41; }
+li div { flex: 1; min-width: 0; } li b { display: block; overflow-wrap: anywhere; }
+.mark { flex: none; width: 74px; font-weight: 700; } .warn .mark { color: #ff6f61; } .unknown .mark { color: #a99fb8; font-weight: 400; }
+.number { flex: none; width: 74px; text-align: right; font-variant-numeric: tabular-nums; }
+button { font: inherit; color: #f1ecf5; background: none; border: 1px solid #6d5f80; border-radius: 4px; padding: 5px 14px; cursor: pointer; }
+button:focus-visible { outline: 2px solid #ffb267; outline-offset: 2px; } .end { flex: none; width: 70px; }
+</style></head>
+<body><h1>System</h1><p id="say" role="status">Checking this device</p>
+<div class="columns">
+<section><h2>Health and protection</h2><ul id="checks"></ul></section>
+<section><h2>Running programs</h2><p id="count"></p><ul id="programs"></ul></section>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const waiting = new Map();
+let next = 0;
+addEventListener('message', (e) => {
+  if (e.source !== parent || !waiting.has(e.data.id)) return;
+  const { resolve, reject } = waiting.get(e.data.id);
+  waiting.delete(e.data.id);
+  if (e.data.error) reject(new Error(e.data.error.message)); else resolve(e.data.result);
+});
+const ask = (capability, args) => new Promise((resolve, reject) => {
+  waiting.set(++next, { resolve, reject });
+  parent.postMessage({ id: next, capability, args }, '*');
+});
+const make = (tag, className, text) => { const el = document.createElement(tag); el.className = className; el.textContent = text ?? ''; return el; };
+const words = { ok: 'Good', warn: 'Look', unknown: 'Unknown' };
+
+function showChecks({ checks }) {
+  $('checks').replaceChildren(...checks.map((c) => {
+    const li = make('li', c.state), text = make('div', '');
+    text.append(make('b', '', c.name), make('p', '', c.text));
+    li.append(make('span', 'mark', words[c.state]), text);
+    return li;
+  }));
+  const bad = checks.filter((c) => c.state === 'warn').length;
+  $('say').textContent = bad ? `${bad} thing${bad > 1 ? 's need' : ' needs'} your attention.` : 'No problems found.';
+}
+function showPrograms({ count, programs }) {
+  const focused = document.activeElement?.dataset?.id;
+  $('count').textContent = programs.length < count ? `The ${programs.length} largest of ${count}. Processor share, then memory.` : 'Processor share, then memory.';
+  $('programs').replaceChildren(...programs.map((p) => {
+    const li = make('li', ''), text = make('div', '');
+    text.append(make('b', '', p.label), make('p', '', p.state));
+    li.append(text, make('span', 'number', `${p.processor_percent}%`), make('span', 'number', `${p.memory_mb} MB`));
+    if (p.can_end) {
+      const b = make('button', 'end', 'End');
+      b.dataset.id = p.id;
+      b.setAttribute('aria-label', `End ${p.label}`);
+      b.onclick = async () => {
+        b.disabled = true;
+        try { $('say').textContent = await ask('system.end-program', { id: p.id, name: p.name }); } catch (e) { $('say').textContent = e.message; }
+        refresh();
+      };
+      li.append(b);
+    } else li.append(make('span', 'end'));
+    return li;
+  }));
+  document.querySelector(`[data-id="${focused}"]`)?.focus();
+}
+const refresh = () => ask('system.programs').then(showPrograms).catch((e) => { $('count').textContent = `The list could not be read. ${e.message}`; });
+const check = () => ask('system.health').then(showChecks).catch((e) => { $('say').textContent = `The check did not work. ${e.message}`; });
+check(); refresh();
+setInterval(check, 60000);
+setInterval(refresh, 5000);   // Looking costs a little too, so not every second.
+</script></body></html>

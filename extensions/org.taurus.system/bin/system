@@ -5,8 +5,10 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(os.environ.get("TAURUS_SYSROOT", "/"))
 
@@ -42,11 +44,142 @@ def status():
     }
 
 
-def problems():
+def failed_services():
     r = run("systemctl", "--failed", "--output=json", "--no-pager")
     if r.returncode:
         fail("The list of services could not be read.")
-    return {"failed_services": [{"name": u["unit"], "about": u["description"]} for u in json.loads(r.stdout or "[]")]}
+    return [{"name": u["unit"], "about": u["description"]} for u in json.loads(r.stdout or "[]")]
+
+
+def problems():
+    warnings = [f"{c['name']}: {c['text']}" for c in health()["checks"] if c["state"] == "warn" and c["name"] != "Services"]
+    return {"failed_services": failed_services(), "warnings": warnings}
+
+
+def health():
+    """What keeps the device healthy and safe. A check that cannot be made says so; it never passes."""
+    checks = []
+
+    def check(name, good, yes, no):
+        checks.append({"name": name, "state": "unknown" if good is None else "ok" if good else "warn",
+                       "text": "Could not be checked." if good is None else yes if good else no})
+
+    def active(unit):
+        try:
+            return run("systemctl", "is-active", unit).stdout.strip() == "active"
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    try:
+        failed = failed_services()
+        check("Services", not failed, "Everything that should run is running.", "Not running: " + ", ".join(f["about"] for f in failed) + ".")
+    except (OSError, subprocess.TimeoutExpired):
+        check("Services", None, "", "")
+
+    limits = read("sys/fs/cgroup/cgroup.controllers").split()
+    check("Memory limits", "memory" in limits if limits else None, "The AI cannot take the memory the desktop needs.",
+          "Switched off, so the AI could use up all memory. Run the Taurus OS installer again, then restart.")
+    check("Low memory guard", active("systemd-oomd.service"), "If memory runs out, the AI is stopped before the device freezes.",
+          "Not running. The device could freeze when memory runs out.")
+    check("Firewall", active("taurus-firewall.service"), "Other devices cannot open connections to this one.", "Off. Other devices on the network can reach open ports.")
+
+    # One is touched when the list of updates arrives, the other when fixes are installed. The older one counts.
+    stamps = [ROOT / "var/lib/apt/periodic" / f for f in ("update-stamp", "unattended-upgrades-stamp")]
+    try:
+        days = (time.time() - min(f.stat().st_mtime for f in stamps)) / 86400
+        check("Security updates", days < 8, "Checked today." if days < 1 else f"Checked {round(days)} day{'s' if round(days) != 1 else ''} ago.",
+              f"Last checked {round(days)} days ago. Connect to the internet and leave the device on for a while.")
+    except FileNotFoundError:
+        check("Security updates", True if active("apt-daily-upgrade.timer") else False, "On. The first check has not happened yet.", "Off. Security fixes are not installed by themselves.")
+    except OSError:
+        check("Security updates", None, "", "")
+    if (ROOT / "run/reboot-required").exists():
+        check("Restart", False, "", "An update needs a restart to take effect.")
+
+    disk = shutil.disk_usage("/")
+    free = disk.free / 1e9
+    check("Storage space", free >= 2, f"{free:.1f} GB free.", f"Only {free:.1f} GB free. Delete files or an AI model.")
+    errors = [int(e.read_text()) for e in (ROOT / "sys/fs/ext4").glob("*/errors_count")]
+    check("SD card", not sum(errors) if errors else None, "No errors found.", "The card has reported errors. Copy your files elsewhere soon and replace the card.")
+
+    power = [a.read_text().strip() for n in (ROOT / "sys/class/hwmon").glob("*/name") if n.read_text().strip() == "rpi_volt"
+             for a in n.parent.glob("in0_lcrit_alarm")]
+    check("Power supply", power[0] == "0" if power else None, "Enough power.", "Not enough power. Use the official 27 W supply.")
+    return {"checks": checks}
+
+
+STATES = {"R": "Running", "S": "Waiting", "I": "Waiting", "D": "Waiting for storage", "T": "Paused", "t": "Paused", "Z": "Ended"}
+# Ending any of these would take the desktop, sound or login with it.
+NEEDED = re.compile(r"systemd|\(sd-pam\)|labwc|taurus-|WebKit|bwrap|xdg-|dbus|pipewire|wireplumber|greetd|agreety|sh$|sshd|Xwayland")
+NAMES = {"llama-server": "AI model", "taurus-ai": "AI service", "taurus-voice": "Voice", "taurus-home": "Smart home", "taurusd": "Core service",
+         "taurus-shell": "Desktop", "WebKitWebProces": "Desktop page", "WebKitNetworkPr": "Desktop page loader", "labwc": "Window manager", "foot": "Terminal"}
+
+
+def processes():
+    """Every program: id -> its /proc entry. Threads of the kernel itself use no memory and are left out."""
+    page, found = os.sysconf("SC_PAGE_SIZE"), {}
+    for d in (ROOT / "proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+            owner = d.stat().st_uid
+        except OSError:
+            continue   # It ended while we looked.
+        # The name is in brackets and may itself contain brackets or spaces.
+        name, rest = stat[stat.index("(") + 1:stat.rindex(")")], stat[stat.rindex(")") + 2:].split()
+        if int(rest[21]):
+            found[int(d.name)] = {"name": name, "state": rest[0], "ticks": int(rest[11]) + int(rest[12]), "since": rest[19],
+                                  "memory": int(rest[21]) * page, "owner": owner}
+    return found
+
+
+def can_end(p):
+    return p["owner"] >= 1000 and p["owner"] != 65534 and not NEEDED.match(p["name"])
+
+
+def programs():
+    before, start = processes(), time.monotonic()
+    time.sleep(0.7)
+    now, passed = processes(), time.monotonic() - start
+    hertz = os.sysconf("SC_CLK_TCK") * passed * (os.cpu_count() or 1)
+    rows = []
+    now.pop(os.getpid(), None)   # This look itself.
+    for pid, p in now.items():
+        old = before.get(pid)
+        used = p["ticks"] - old["ticks"] if old and old["since"] == p["since"] else 0
+        rows.append({"id": pid, "name": p["name"], "label": NAMES.get(p["name"], p["name"]), "state": STATES.get(p["state"], "Unknown"),
+                     "processor_percent": round(100 * used / hertz, 1), "memory_mb": round(p["memory"] / 1e6), "can_end": can_end(p)})
+    rows.sort(key=lambda r: (r["processor_percent"] >= 5, r["memory_mb"]), reverse=True)
+    return {"count": len(rows), "programs": rows[:30]}
+
+
+def end_program(pid, name):
+    """Asks the program to end, then insists. The name must still match, as ids are used again."""
+    pid = int(pid)
+    p = processes().get(pid)
+    if not p or p["name"] != name:
+        fail(f"{name} is not running any more.")
+    if not can_end(p) or p["owner"] != os.getuid():
+        fail(f"{name} is needed by the system, so it was left alone.")
+
+    def gone():
+        q = processes().get(pid)
+        return not q or q["since"] != p["since"] or q["state"] == "Z"
+
+    for sign, wait in ((signal.SIGTERM, 4), (signal.SIGKILL, 2)):
+        if gone():
+            break
+        try:
+            os.kill(pid, sign)
+        except ProcessLookupError:
+            break
+        until = time.monotonic() + wait
+        while not gone() and time.monotonic() < until:
+            time.sleep(0.1)
+    if not gone():
+        fail(f"{name} did not end.")
+    return {"message": f"{name} was ended."}
 
 
 def timezone(zone):
@@ -96,7 +229,7 @@ def power(verb, message):
 
 
 actions = {
-    "status": status, "problems": problems, "timezone": timezone,
+    "status": status, "problems": problems, "health": health, "programs": programs, "end-program": end_program, "timezone": timezone,
     "region": region, "set-region": set_region,
     "restart": lambda: power("reboot", "Restarting."),
     "shutdown": lambda: power("poweroff", "Shutting down."),

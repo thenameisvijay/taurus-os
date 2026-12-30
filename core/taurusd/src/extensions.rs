@@ -30,6 +30,9 @@ pub struct Panel {
     pub title: String,
     /// HTML file, relative to the extension's `ui/` directory.
     pub entry: String,
+    /// One of the desktop's own symbols, by name. Unknown names get the usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     /// Capabilities this panel may call. The desktop enforces the list.
     #[serde(default)]
     pub uses: Vec<String>,

@@ -25,7 +25,8 @@ This repository does not include an image. [Build one](#build-the-image) first.
 5. For a task with several parts, use the master agent on the right of Models. Speakers and microphones are under the sound symbol at the top right.
 6. Say “Hey Taurus”, then what you want, or press the microphone symbol. English only. The sound menu lets you type your own wake word and choose a speaking voice. Plain orders need no AI model:
    “turn off the living room lamp”, “dim the bedroom light to 30 percent”, “set the volume to 40”, “disconnect my headphones”, “stop”.
-7. Under Smart home, press **Look for devices**. Kasa, Tapo, Tuya (Smart Life), WiZ, Philips Hue and Shelly are supported; set each up in its maker's app first, on the same network. Tapo needs your TP-Link account and, on newer firmware, Third-Party Compatibility switched on in the Tapo app. Tuya needs its device keys fetched once. Zigbee needs a USB Zigbee radio, and no other hub. Matter is not supported.
+7. System shows whether the device is healthy and protected, and what is running. You can end your own programs there.
+8. Under Smart home, press **Look for devices**. Kasa, Tapo, Tuya (Smart Life), WiZ, Philips Hue and Shelly are supported; set each up in its maker's app first, on the same network. Tapo needs your TP-Link account and, on newer firmware, Third-Party Compatibility switched on in the Tapo app. Tuya needs its device keys fetched once. Zigbee needs a USB Zigbee radio, and no other hub. Matter is not supported.
 
 ### On an existing Raspberry Pi OS Lite (64-bit) card
 
@@ -46,6 +47,7 @@ Download that Raspberry Pi OS Lite (64-bit) release from [raspberrypi.com](https
     python3 -m unittest discover -s ai
     python3 -m unittest discover -s extensions/org.taurus.files
     python3 -m unittest discover -s extensions/org.taurus.sound
+    python3 -m unittest discover -s extensions/org.taurus.system
     node --test shell/test_commands.js
     python3 -m unittest discover -s voice   # needs numpy
     python3 -m unittest discover -s home    # needs the libraries in os/modules/50-smart-home

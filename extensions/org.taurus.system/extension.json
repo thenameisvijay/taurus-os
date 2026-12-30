@@ -2,8 +2,8 @@
   "api": "taurus.extension/v1",
   "id": "org.taurus.system",
   "name": "System",
-  "version": "0.2.0",
-  "description": "Device status, region, time zone and power.",
+  "version": "0.3.0",
+  "description": "Device status and health, running programs, region, time zone and power.",
   "capabilities": [
     {
       "name": "system.status",
@@ -17,13 +17,66 @@
     },
     {
       "name": "system.problems",
-      "title": "Failed services",
-      "description": "List system services that have failed.",
+      "title": "Problems",
+      "description": "List problems with this device: failed services, low storage, power or security warnings.",
       "risk": "read",
       "exec": [
         "bin/system",
         "problems"
-      ]
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "system.health",
+      "title": "System check",
+      "description": "Check services, memory protection, firewall, updates, storage and power.",
+      "risk": "read",
+      "ai": false,
+      "exec": [
+        "bin/system",
+        "health"
+      ],
+      "timeout_ms": 15000
+    },
+    {
+      "name": "system.programs",
+      "title": "Running programs",
+      "description": "List running programs with their processor and memory use.",
+      "risk": "read",
+      "ai": false,
+      "exec": [
+        "bin/system",
+        "programs"
+      ],
+      "timeout_ms": 10000
+    },
+    {
+      "name": "system.end-program",
+      "title": "End a program. Unsaved work in it is lost",
+      "description": "End one of the user's own programs.",
+      "risk": "irreversible",
+      "runs_as": "user",
+      "ai": false,
+      "args": {
+        "id": {
+          "type": "integer",
+          "min": 2,
+          "max": 4194304,
+          "description": "Process id"
+        },
+        "name": {
+          "type": "string",
+          "max_length": 15,
+          "description": "Its name, as listed"
+        }
+      },
+      "exec": [
+        "bin/system",
+        "end-program",
+        "{id}",
+        "{name}"
+      ],
+      "timeout_ms": 15000
     },
     {
       "name": "system.restart",
@@ -106,6 +159,19 @@
         "{zone}"
       ],
       "timeout_ms": 40000
+    }
+  ],
+  "panels": [
+    {
+      "id": "system",
+      "title": "System",
+      "entry": "index.html",
+      "icon": "system",
+      "uses": [
+        "system.health",
+        "system.programs",
+        "system.end-program"
+      ]
     }
   ]
 }

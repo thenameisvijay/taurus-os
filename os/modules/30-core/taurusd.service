@@ -3,12 +3,16 @@ Description=Taurus OS core service
 Wants=taurus-helper.service
 
 [Service]
+Type=notify
+# It reports in while it still answers requests; if it hangs, it is restarted.
+WatchdogSec=120
 ExecStart=/usr/bin/taurusd /etc/taurus/taurus.json
 User=taurusd
 Restart=on-failure
 RestartSec=2
 MemoryMax=128M
 TasksMax=64
+OOMScoreAdjust=-200
 StateDirectory=taurus
 StateDirectoryMode=0750
 
@@ -22,6 +26,17 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Only the system calls ordinary services need; anything else is refused.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_UNIX
 IPAddressDeny=any
