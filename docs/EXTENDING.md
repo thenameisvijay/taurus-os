@@ -52,6 +52,8 @@ addEventListener('message', (e) => {
 parent.postMessage({ id: 1, capability: 'greeter.greet', args: { who: 'Ada' } }, '*');
 ```
 
+`"icon"` is optional and names a symbol in `shell/ui/index.html` without its `i-`, such as `storage` or `system`.
+
 Test with `python3 dev/simulate.py path/to/your/extensions`.
 
 ## AI models

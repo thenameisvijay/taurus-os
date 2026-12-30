@@ -1,5 +1,5 @@
 'use strict';
-// Smart home: plugs and lights on the person's own network.
+// Smart home: plugs, switches and lights at the person's own home.
 
 const house = { devices: [], rows: new Map(), busy: false, open: false, dragging: false };
 
@@ -32,6 +32,26 @@ async function homeDo(capability, args, doing) {
   house.busy = false;
   homeSay(text, bad);
   await refreshHome();
+}
+
+/** Found, but not in use until the person says so. */
+function nearbyRow(d) {
+  const li = document.createElement('li'), about = document.createElement('div'), name = document.createElement('h3'), p = document.createElement('p');
+  name.textContent = visible(d.name);
+  p.className = 'about';
+  p.textContent = d.needs ?? `${d.make} ${d.kind}. Not connected`;
+  about.append(name, p);
+  if (d.detail) {
+    const detail = document.createElement('p');
+    detail.className = 'hint';
+    detail.textContent = `Technical detail: ${visible(d.detail)}`;
+    about.append(detail);
+  }
+  const help = /Tuya/.test(d.make) ? 'tuyahelp' : 'tapohelp';
+  li.append(about, d.needs
+    ? button('Set up', 'plain', () => { $(help).open = true; $(help).scrollIntoView({ block: 'center' }); $(help).querySelector('input').focus(); })
+    : button('Connect', 'action', () => homeDo('home.connect', { device: d.id }, 'Connecting')));
+  return li;
 }
 
 function homeRow(d) {
@@ -86,12 +106,19 @@ function rename(row) {
 }
 
 function renderHome() {
-  const wanted = house.devices.map(homeRow);
-  for (const id of house.rows.keys()) if (!house.devices.some((d) => d.id === id)) house.rows.delete(id);
+  const nearby = house.devices.filter((d) => d.added === false), ours = house.devices.filter((d) => d.added !== false);
+  const key = JSON.stringify(nearby);
+  if ($('nearbylist').dataset.key !== key) {   // Left alone while nothing changed, so a click is never lost.
+    $('nearbylist').dataset.key = key;
+    $('nearbylist').replaceChildren(...nearby.map(nearbyRow));
+  }
+  flag($('nearbytitle'), 'hidden', !nearby.length);
+  const wanted = ours.map(homeRow);
+  for (const id of house.rows.keys()) if (!ours.some((d) => d.id === id)) house.rows.delete(id);
   const list = $('homelist');
   if (!wanted.length) {
     const li = document.createElement('li');
-    li.textContent = 'No devices yet. Set them up once in their maker’s app, on this same network, then press Look for devices. Kasa, Tapo, WiZ, Philips Hue and Shelly work.';
+    li.textContent = 'Nothing is connected yet. Set devices up once in their maker’s app, on this same network, then press Look for devices. Kasa, Tapo, Tuya, WiZ, Philips Hue and Shelly work, and Zigbee with a USB radio.';
     list.replaceChildren(li);
   } else if (wanted.length !== list.children.length || wanted.some((el, i) => list.children[i] !== el)) list.replaceChildren(...wanted);
 }
@@ -106,6 +133,19 @@ $('tplink').onsubmit = async (e) => {
   const args = { user: $('tpuser').value, password: $('tppass').value };
   $('tplink').reset();
   await homeDo('home.account', args);
+  if (!$('homesay').classList.contains('bad')) $('findhome').onclick();
+};
+$('tuya').onsubmit = async (e) => {
+  e.preventDefault();
+  const args = { region: $('tuyaregion').value, key: $('tuyakey').value.trim(), secret: $('tuyasecret').value.trim() };
+  $('tuya').reset();
+  await homeDo('home.tuya', args, 'Asking Tuya for the keys');
+  if (!$('homesay').classList.contains('bad')) $('findhome').onclick();
+};
+$('zigbeepair').onclick = async () => {
+  $('zigbeepair').disabled = true;
+  await homeDo('home.pair', {}, 'Waiting for a device. Hold its button until its light blinks');
+  $('zigbeepair').disabled = false;
 };
 document.addEventListener('view', (e) => {
   house.open = e.detail === 'home';

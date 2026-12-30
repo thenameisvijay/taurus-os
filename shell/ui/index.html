@@ -13,6 +13,8 @@
   <symbol id="i-activity" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 9.5l3 2.5-3 2.5M12.5 15H17"/></symbol>
   <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol>
+  <symbol id="i-storage" viewBox="0 0 24 24"><path d="M7 3h11v18H6V8zM9.5 6.5v3M12.5 6.5v3M15.5 6.5v3"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><path d="M3 12.5h4l2.5-7 5 13 2.5-6h4"/></symbol>
   <symbol id="i-restart" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.2-5.1M19 3.5V8h-4.5"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5V12M7 6.6a7.5 7.5 0 1 0 10 0"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0M6.2 13a8.4 8.4 0 0 1 11.6 0M9.3 16.4a3.9 3.9 0 0 1 5.4 0"/><circle cx="12" cy="19" r=".8"/></symbol>
@@ -80,8 +82,10 @@
   </section>
   <section id="voicepart" hidden>
     <h3>Voice</h3>
-    <div class="head setting"><span id="wakelabel">Listen for “Hey Taurus”</span><button role="switch" class="switch" id="wake" aria-labelledby="wakelabel"></button></div>
-    <div class="head setting"><label for="voicename">Speaking voice</label><select id="voicename"><option value="joe">Joe</option><option value="norman">Norman</option><option value="john">John</option></select></div>
+    <div class="head setting"><span id="wakelabel">Listen for “Hey <span class="wakename">Taurus</span>”</span><button role="switch" class="switch" id="wake" aria-labelledby="wakelabel"></button></div>
+    <form class="head setting" id="nameform"><label for="wakeword">Wake word</label><input id="wakeword" maxlength="30" autocomplete="off" spellcheck="false" placeholder="Taurus" aria-describedby="namesay"><button class="plain">Save</button></form>
+    <p class="hint" id="namesay" role="status"></p>
+    <div class="head setting"><label for="voicename">Speaking voice</label><select id="voicename"><option value="bella">Bella</option><option value="nicole">Nicole</option><option value="warrior">Warrior</option></select></div>
     <p class="hint">Sound is understood on this device and never saved. Listening through Bluetooth headphones makes music sound like a phone call.</p>
   </section>
 </div>
@@ -152,12 +156,25 @@
   </section>
   <section id="home" hidden>
     <div class="head"><h2 class="title">Smart home</h2><button class="action" id="findhome">Look for devices</button></div>
-    <p class="lead">Plugs and lights on your network. Say “Hey Taurus, turn off the lamp”, or type it in Chat.</p>
+    <p class="lead">Plugs, switches and lights at home. Say “Hey <span class="wakename">Taurus</span>, find the devices around me”, then “connect the lamp”, or type it in Chat.</p>
     <p id="homesay" role="status"></p>
     <ul id="homelist" class="rows"></ul>
-    <details><summary>Tapo or newer Kasa devices</summary>
+    <h3 id="nearbytitle" hidden>Found nearby</h3>
+    <ul id="nearbylist" class="rows"></ul>
+    <details id="tapohelp"><summary>Tapo or newer Kasa devices</summary>
       <p class="about">They only answer to the TP-Link account they were set up with. It stays on this device.</p>
-      <form id="tplink"><input id="tpuser" type="email" placeholder="Email" aria-label="TP-Link email" autocomplete="off" required><input id="tppass" type="password" placeholder="Password" aria-label="TP-Link password" autocomplete="off" required><button class="plain">Save</button></form>
+      <p class="about">In the Tapo app, open Me, Third-Party Services, Third-Party Compatibility, and switch it on. Newer devices refuse every other app until you do.</p>
+      <form id="tplink"><input id="tpuser" type="email" placeholder="Email" aria-label="TP-Link email" autocomplete="off" required><input id="tppass" type="password" placeholder="Password" aria-label="TP-Link password" autocomplete="off" required><button class="plain">Save and look again</button></form>
+    </details>
+    <details id="tuyahelp"><summary>Tuya or Smart Life devices</summary>
+      <p class="about">Each device has its own key, which only Tuya can give out. This is needed once, and again after a device is set up anew.</p>
+      <ol class="about"><li>Sign in at iot.tuya.com on any computer. The account is free.</li><li>Create a cloud project in the region your app uses.</li><li>Under Devices, choose Link App Account and scan the code with the Smart Life or Tuya app.</li><li>Copy the project’s Access ID and Access Secret here.</li></ol>
+      <form id="tuya"><select id="tuyaregion" aria-label="Region"><option value="eu">Central Europe</option><option value="eu-w">Western Europe</option><option value="us">Western America</option><option value="us-e">Eastern America</option><option value="in">India</option><option value="sg">Singapore</option><option value="cn">China</option></select><input id="tuyakey" placeholder="Access ID" aria-label="Tuya access ID" autocomplete="off" required><input id="tuyasecret" type="password" placeholder="Access Secret" aria-label="Tuya access secret" autocomplete="off" required><button class="plain">Get the keys</button></form>
+    </details>
+    <details id="zigbeehelp"><summary>Zigbee devices</summary>
+      <p class="about">Zigbee is its own kind of radio, which the Raspberry Pi does not have. Plug in a USB Zigbee radio, such as a Sonoff Zigbee 3.0 dongle. No other hub is needed.</p>
+      <p class="about">Then press the button below and hold the button on the plug, switch or lamp until its light blinks.</p>
+      <button class="plain" id="zigbeepair">Add a Zigbee device</button>
     </details>
   </section>
   <section id="activity" hidden>
@@ -196,6 +213,7 @@
 <script src="/actions.js"></script>
 <script src="/commands.js"></script>
 <script src="/voice.js"></script>
+<script src="/around.js"></script>
 <script src="/ai.js"></script>
 <script src="/agents.js"></script>
 <script src="/bar.js"></script>

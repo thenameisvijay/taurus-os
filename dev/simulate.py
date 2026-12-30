@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="taurus-sim-") as tmp:
         path = sim / "extensions" / ext / "extension.json"
         m = json.loads(path.read_text())
         for c in m["capabilities"]:
-            if c.get("runs_as") == "system" or ext in ("org.taurus.sound", "org.taurus.home") or c["name"] in ("network.status", "region.status"):
+            if c.get("runs_as") == "system" or ext in ("org.taurus.sound", "org.taurus.home") or c["name"] in ("network.status", "region.status", "system.health", "system.programs", "system.problems", "system.end-program"):
                 c.pop("runs_as", None)
                 c["exec"] = [str(ROOT / "dev/pretend-device"), c["name"], *[a for a in c["exec"] if a.startswith("{")]]
         path.write_text(json.dumps(m))

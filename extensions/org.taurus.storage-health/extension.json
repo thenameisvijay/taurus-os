@@ -14,6 +14,6 @@
     }
   ],
   "panels": [
-    { "id": "storage", "title": "Storage", "entry": "index.html", "uses": ["storage.health"] }
+    { "id": "storage", "title": "Storage", "entry": "index.html", "icon": "storage", "uses": ["storage.health"] }
   ]
 }

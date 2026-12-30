@@ -24,6 +24,17 @@
 
 Not protected: any program already running as the logged-in user can call the API, and so could approve an action. Extension programs can run as that user or as root, so install only extensions you trust.
 
+## Protection
+
+- **Firewall** (`15-protection`): nothing on the network can open a connection to this device, except SSH if the person switches it on. Smart devices answer a call sent to everyone, which the kernel cannot match to a request, so their ports are listed in `firewall.nft`. A new kind of smart device may need its port added there. To open a port, see the top of that file.
+- **Security fixes** from Debian install by themselves, once a day at low priority. Everything else, including the Raspberry Pi kernel, waits for `sudo apt update && sudo apt full-upgrade`. The device never restarts by itself.
+- **Memory limits** need `cgroup_enable=memory`: the Pi 5's device tree switches them off, and systemd then ignores every `MemoryMax` without a word. The System screen checks this.
+- **When memory runs short**, `systemd-oomd` stops the AI service before the device crawls to a halt. It may stop nothing else. The model is then not loaded again until the person starts one.
+- **Hangs**: the Pi's hardware watchdog restarts a frozen device, and systemd restarts `taurusd` if it stops answering its own requests for two minutes.
+- **Services** may use only ordinary system calls, cannot make namespaces or set-user-id files, and cannot change the clock or read the kernel log. The AI engine is built with stack protection, because it reads files from the internet.
+
+Not done: secure boot, disk encryption, a screen lock and backups.
+
 ## How an action happens
 
 1. The model picks one capability and its arguments. `taurus-ai` can only pass that suggestion on; it cannot reach the API.
@@ -68,17 +79,23 @@ PipeWire and WirePlumber run in the person's own session. The `org.taurus.sound`
 `taurus-voice` is started by the desktop in the person's own session and uses whichever microphone and speaker PipeWire has chosen. It has no network port: it exchanges lines of JSON with `taurus-shell`, which passes them to the main page through a separate script world. Panels cannot reach it.
 
 - Listening has two stages. A small, eager model notices something like the name; the speech recogniser then has to read the name at the start of the sentence. With 15 synthetic voices the name was accepted about 9 times in 10, and none of 225 similar-sounding sentences got through. The name alone, without "Hey", is missed most often.
+- The name can be changed in the sound menu. eSpeak NG turns its spelling into sounds, the wake model gets three spellings of them (people say vowels without stress differently), and what the recogniser wrote is compared with the name by sound. Short names need "Hey" or "Hi". In a test with 12 synthetic voices, "Hey" and the name was heard 8 to 12 times out of 12 for eight names and 4 times for "Iron Man"; 1,512 other sentences caused no false wake-up.
+- It speaks with Kokoro, which is natural but slow: speech takes about as long to make as to play. Short replies are kept in memory after the first time. The warrior is an original character: a Kokoro voice made lower and rougher in `gruff`.
 - In a quiet room the wake model rests too. Sound is kept in memory only until it is understood.
 - It does not listen while it speaks, so it cannot be interrupted by voice; the microphone button stops it.
 - Plain orders are matched by `shell/ui/commands.js`, without AI. If a name fits several devices it asks. They come from the person, so they count as pressing the matching control: they run at once, are logged, and can be undone. Anyone in the room can give them, so nothing irreversible is among them.
 - Anything else goes to the AI. Its suggested changes are read out and can be approved with "yes". What cannot be undone must be confirmed on the screen.
 - While a Bluetooth headset's microphone is in use, the headset plays at phone-call quality. This is how Bluetooth works. Switching the wake word off restores full quality; the microphone button still works.
 - In a test of 150 plain orders with synthetic voices, the larger Moonshine model led to the right action about 9 times in 10 and never to a wrong one; the smallest model was clearly worse. When a device name is not clear, Taurus asks “Did you mean …?” before acting.
-- The voice models take about 400 MB of memory while the desktop runs.
+- The voice models take about 500 to 600 MB of memory while the desktop runs.
 
 ## Smart home
 
-`taurus-home` starts when first needed and ends after five idle minutes. systemd limits it to private network addresses, so it reaches neither the internet nor other services on this device. Devices are controlled directly, without their makers' clouds. Tapo and newer Kasa devices check the TP-Link account they were set up with; it is stored in `/var/lib/taurus-home`, readable only by that service. The AI may see the list of devices but cannot switch them itself.
+`taurus-home` starts when first needed and ends after five idle minutes, unless it runs a Zigbee network, which has to stay up. systemd limits it to private network addresses, so it reaches neither the internet nor other services on this device. Devices are controlled directly, without their makers' clouds. Tapo and newer Kasa devices check the TP-Link account they were set up with; it is stored in `/var/lib/taurus-home`, readable only by that service. Devices that were found but cannot be used yet are listed with the reason. A found device is only used once the person connects it. The AI may look for devices and see the list, but cannot connect or switch them itself.
+
+Tuya devices need a key that only Tuya hands out. `taurus-home-keys` is a separate program for that one request: it can reach the internet, but sees no saved data and ends afterwards. The Tuya account is not kept, only the keys. Zigbee goes through a USB radio, the only kind of device file the service may open.
+
+"Find the devices around me" does not use the model. `shell/ui/commands.js` recognises it, `around.js` sends the Smart home and Network agents out together, and the answer takes as long as the search, about ten seconds.
 
 ## Wi-Fi, Bluetooth and the clock
 
@@ -101,7 +118,7 @@ PipeWire and WirePlumber run in the person's own session. The `org.taurus.sound`
 ## Known constraints
 
 - The standard Pi kernel configuration (`rpi-6.18.y`, checked 2026-12-24) does not enable `sched_ext`. AI-guided scheduling needs our own kernel build; cgroup weights are the option without one.
-- Memory-pressure tracking is off by default there; the `20-boot` module turns it on.
+- Memory-pressure tracking and memory limits are off by default there; the `20-boot` module turns them on. The emulator uses Debian's kernel, where both work, so check them on a real Pi.
 - Published Pi 5 benchmarks show text generation peaking at 2 threads. The engine uses 2 for generation, leaving 2 cores for the desktop, and 4 for reading the prompt.
 
 ## Where change is expected

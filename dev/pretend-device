@@ -71,10 +71,16 @@ elif name in ("home.list", "home.known"):
 elif name == "home.find":
     time.sleep(1)
     s["home"] = s["home"] or [
-        {"id": "a", "name": "Living room lamp", "make": "WiZ", "kind": "light", "can_dim": True, "on": True, "level": 80, "reachable": True},
-        {"id": "b", "name": "Kitchen plug", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": False, "level": None, "reachable": True}]
-    out = {"message": f"Found {len(s['home'])} devices."}
-elif name.startswith("home.") and name != "home.account":
+        {"id": "a", "name": "Living room lamp", "make": "WiZ", "kind": "light", "can_dim": True, "on": True, "level": 80, "reachable": True, "added": False, "needs": None},
+        {"id": "b", "name": "Kitchen plug", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": False, "level": None, "reachable": True, "added": False, "needs": None},
+        {"id": "c", "name": "Tapo S505", "make": "TP-Link", "kind": "plug", "can_dim": False, "on": None, "level": None, "reachable": False, "added": False,
+         "needs": "Tapo S505 needs your TP-Link account. Enter the email and password of the Tapo app in Smart home, then look again."}]
+    out = {"message": f"Found {len(s['home'])} devices.", "devices": s["home"], "notes": []}
+elif name in ("home.account", "home.tuya", "home.pair"):
+    time.sleep(1)
+    for d in s["home"]:
+        d.update(needs=None, reachable=True, on=bool(d["on"]))
+elif name.startswith("home."):
     d = next(d for d in s["home"] if d["id"] == args[0])
     out = {"message": f"{d['name']} is changed."}
     if name == "home.switch":
@@ -85,6 +91,10 @@ elif name.startswith("home.") and name != "home.account":
         out["undo"] = {"device": d["id"], "level": d["level"] if d["on"] else 0}
         d.update(on=args[1] != "0", level=int(args[1]) or d["level"])
         out["message"] = f"{d['name']} is at {args[1]}%."
+    elif name in ("home.connect", "home.disconnect"):
+        out["undo"] = {"device": d["id"]}
+        d["added"] = name == "home.connect"
+        out["message"] = f"{'Connected to' if d['added'] else 'Disconnected from'} {d['name']}."
     elif name == "home.rename":
         out["undo"] = {"device": d["id"], "name": d["name"]}
         d["name"] = args[1]
@@ -120,6 +130,20 @@ elif name in ("region.set", "system.set-timezone"):
     link = root / "etc/localtime"
     link.unlink(missing_ok=True)
     link.symlink_to(f"/usr/share/zoneinfo/{s['zone']}")
+elif name in ("system.health", "system.problems"):
+    out = {"checks": [{"name": n, "state": t, "text": x} for n, t, x in (
+        ("Services", "ok", "Everything that should run is running."), ("Memory limits", "ok", "The AI cannot take the memory the desktop needs."),
+        ("Firewall", "ok", "Other devices cannot open connections to this one."), ("Security updates", "ok", "Checked today."),
+        ("SD card", "unknown", "Could not be checked."), ("Power supply", "warn", "Not enough power. Use the official 27 W supply."))]}
+    if name == "system.problems":
+        out = {"failed_services": [], "warnings": ["Power supply: Not enough power. Use the official 27 W supply."]}
+elif name == "system.programs":
+    rows = [(900, "llama-server", "AI model", "Running", 48.2, 1310, False), (1200, "WebKitWebProces", "Desktop page", "Running", 6.1, 145, False),
+            (1300, "taurus-voice", "Voice", "Waiting", 1.4, 570, False), (2100, "foot", "Terminal", "Waiting", 0.0, 34, True), (2200, "python3", "python3", "Paused", 0.0, 21, True)]
+    out = {"count": len(rows), "programs": [dict(zip(("id", "name", "label", "state", "processor_percent", "memory_mb", "can_end"), r)) for r in rows if r[0] not in s.get("ended", [])]}
+elif name == "system.end-program":
+    s.setdefault("ended", []).append(int(args[0]))
+    out = {"message": f"{args[1]} was ended."}
 elif name in ("system.restart", "system.shutdown"):
     out = {"message": "The simulator does not restart or shut down."}
 file.write_text(json.dumps(s))

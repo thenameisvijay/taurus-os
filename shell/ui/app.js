@@ -140,6 +140,7 @@ async function start() {
   $('panels').replaceChildren(...extensions.flatMap((ext) => ext.panels.map((panel) => {
     const b = document.createElement('button');
     b.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span class="label"></span>';
+    if (panel.icon && $(`i-${panel.icon}`)) b.querySelector('use').setAttribute('href', `#i-${panel.icon}`);
     b.lastChild.textContent = panel.title;
     b.onclick = () => openPanel(ext, panel, b);
     return b;

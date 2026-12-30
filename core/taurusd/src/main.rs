@@ -7,6 +7,7 @@ mod metrics;
 mod peer;
 mod relay;
 mod runner;
+mod watchdog;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -67,6 +68,7 @@ fn run() -> Result<(), String> {
             })
         })
         .collect();
+    watchdog::start(app.cfg.listen.clone());
     for w in workers {
         let _ = w.join();
     }

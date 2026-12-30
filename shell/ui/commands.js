@@ -28,7 +28,7 @@ function alike(a, b) {
 }
 
 const FILLER = new Set(['the', 'my', 'a', 'an', 'in', 'on', 'of', 'at', 'please', 'device', 'called', 'smart', 'from', 'to']);
-const KIND = { light: 'light', lights: 'light', lamp: 'light', lamps: 'light', bulb: 'light', bulbs: 'light', plug: 'plug', plugs: 'plug', socket: 'plug', sockets: 'plug', outlet: 'plug' };
+const KIND = { switch: 'plug', switches: 'plug', light: 'light', lights: 'light', lamp: 'light', lamps: 'light', bulb: 'light', bulbs: 'light', plug: 'plug', plugs: 'plug', socket: 'plug', sockets: 'plug', outlet: 'plug' };
 const tokens = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter((w) => w && !FILLER.has(w));
 
 /** The things meant by some spoken words: one, several, or none. `unsure` is set on a list that needs asking about. */
@@ -59,8 +59,39 @@ function pick(said, things) {
   return close.length === 1 ? [close[0].t] : close.map((s) => s.t);
 }
 
+// "Find the smart devices around me." Every word has to be one of these, so that "find a device to
+// open wine bottles" stays a question for the AI.
+const LOOKING = new Set(('a all and any anything are around available been by can close could do discover detect every everything find for from get give go have here home house i in is it kasa list look me my near nearby '
+  + 'new now of on or out please read room scan search see show smart tapo tell that the them then there these things this to tuya us want what which wifi with you zigbee hue wiz shelly bluetooth blue tooth aloud '
+  + 'device devices gadget gadgets plug plugs switch switches light lights lamp lamps bulb bulbs socket sockets speaker speakers headphones network').split(' '));
+const HOME_ONLY = /\b(?:plugs?|switch(?:es)?|lights?|lamps?|bulbs?|sockets?|zigbee|tuya|tapo|kasa|hue|wiz|shelly)\b/;
+
+function lookFor(s) {
+  const words = s.replace(/wi-fi/g, 'wifi').replace(/[^a-z ]+/g, ' ').trim().split(/\s+/);
+  if (words.length < 2 || words.length > 24 || !words.every((w) => LOOKING.has(w))) return null;
+  if (!/\b(?:devices?|gadgets?|plugs?|switch(?:es)?|lights?|lamps?|bulbs?|sockets?|speakers?|headphones|things)\b/.test(s)) return null;
+  if (!/\b(?:find|scan|search|discover|detect|look for)\b/.test(s) && !/\b(?:around|near|nearby|close)\b/.test(s)) return null;
+  if (/\bblue ?tooth\b|\bspeakers?\b|\bheadphones\b/.test(s) && !/smart/.test(s)) return { find: ['bluetooth'] };
+  return { find: HOME_ONLY.test(s) ? ['home'] : ['home', 'bluetooth'] };
+}
+
+const ORDINALS = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, sixth: 5, seventh: 6, eighth: 7, ninth: 8, tenth: 9 };
+
+/** What to connect from the list that was just read out: "the second one", "number 3", "all of them", or a name. */
+function fromList(said, nearby) {
+  const s = said.replace(/^(?:to |the |my )+/, '');
+  const at = s.match(/^(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)(?: one| device)?$/)?.[1];
+  const number = s.match(/^(?:number|device) (.+)$/)?.[1];
+  if (at) return [at === 'last' ? nearby.at(-1) : nearby[ORDINALS[at]]].filter(Boolean);
+  if (number && toLevel(number)) return [nearby[toLevel(number) - 1]].filter(Boolean);
+  if (/^(?:it|that|this|that one|this one)$/.test(s)) return nearby.length === 1 ? nearby : [];
+  if (/^(?:all|both|everything|them|all of them|both of them|all devices|all the devices)$/.test(s)) return nearby.filter((d) => !d.needs);
+  return null;
+}
+
 /**
- * Turns words into orders. `known` holds smart `devices` and `bluetooth` devices.
+ * Turns words into orders. `known` holds smart `devices` and `bluetooth` devices,
+ * and what is `nearby`: found, but not connected yet.
  * Returns null (not an order), { unclear: "reason" } or { orders: [{ capability, args }] }, with
  * `maybe: "name"` beside the orders when the person should be asked first.
  */
@@ -83,8 +114,13 @@ function understand(text, known) {
   if (/^(?:louder|(?:turn |make )?(?:it|the (?:volume|sound)|volume) (?:up|louder)|turn up the (?:volume|sound)|raise the volume|increase the volume)$/.test(s)) return { louder: 15 };
   if (/^(?:quieter|softer|(?:turn |make )?(?:it|the (?:volume|sound)|volume) (?:down|quieter|softer)|turn down the (?:volume|sound)|lower the volume|decrease the volume)$/.test(s)) return { louder: -15 };
 
+  const wanted = lookFor(s);
+  if (wanted) return wanted;
+
   if ((m = s.match(/^(?:disconnect|this connect|unpair|drop)(?: from)? (.+)$/))) {
     if (/^(?:the |my )?(?:wi-?fi|wireless|internet|network)$/.test(m[1])) return { wifi: 'leave' };
+    const smart = pick(m[1], known.devices);
+    if (smart.length === 1 && !smart.unsure) return order('home.disconnect', { device: smart[0].id });
     const on = known.bluetooth.filter((d) => d.connected);
     if (!on.length) return { unclear: 'No Bluetooth device is connected.' };
     const generic = /^(?:the |my |all |every )*(?:blue ?tooth|devices?|everything|it|connections?|headphones?|head ?set|ear ?(?:phones?|pods|buds)|air ?pods|speakers?|sound ?bar)(?: (?:devices?|connections?|headphones?|speakers?))*$/.test(m[1]);
@@ -94,11 +130,24 @@ function understand(text, known) {
     return { orders: meant.map((d) => ({ capability: 'bluetooth.disconnect', args: { address: d.address } })) };
   }
   if ((m = s.match(/^(?:connect|reconnect)(?: to)? (.+)$/)) && !/wi-?fi|internet|network/.test(m[1])) {
+    const nearby = known.nearby ?? [];
+    const join = (d) => (d.id ? { capability: 'home.connect', args: { device: d.id } } : { capability: 'bluetooth.connect', args: { address: d.address } });
     const paired = known.bluetooth.filter((d) => d.paired && !d.connected);
-    const found = pick(m[1], paired.map((d) => ({ ...d, kind: '' })));
+    const listed = fromList(m[1], nearby);
+    if (listed) {
+      if (!listed.length) return { unclear: nearby.length ? 'Which one? Say its name.' : 'I have not looked around yet. Say: find the devices around me.' };
+      return listed.length === 1 && listed[0].needs ? { unclear: listed[0].needs } : { orders: listed.map(join) };
+    }
+    const named = pick(m[1], [...nearby, ...paired.filter((d) => !nearby.some((n) => n.address === d.address)).map((d) => ({ ...d, kind: '' }))]);
+    if (named.unsure) return { maybe: named[0].name, orders: [join(named[0])] };
+    if (named.length === 1) return named[0].needs ? { unclear: named[0].needs } : { orders: [join(named[0])] };
+    if (named.length) return { unclear: `Which one? ${named.slice(0, 4).map((d) => d.name).join(', or ')}.` };
+    const already = pick(m[1], known.devices);
+    if (already.length === 1 && !already.unsure) return { unclear: `${already[0].name} is connected already.` };
+    const found = [];
     const meant = found.length === 1 ? found : /head|ear|pods|speaker|sound ?bar|blue/.test(m[1]) ? paired.filter((d) => d.kind === 'Sound') : [];
     if (meant.length === 1) return order('bluetooth.connect', { address: meant[0].address });
-    return { unclear: meant.length ? `Which one? ${meant.map((d) => d.name).join(', or ')}.` : 'I do not know that device yet. Pair it once in the Bluetooth menu.' };
+    return { unclear: meant.length ? `Which one? ${meant.map((d) => d.name).join(', or ')}.` : 'I do not know that device yet. Say: find the devices around me.' };
   }
 
   // Devices: "turn off X", "turn X off", "X off", "dim X to 30".
@@ -109,7 +158,7 @@ function understand(text, known) {
     if (found.length === 1 || (found.length && many)) return { found };
     if (found.length) return { unclear: `Which one? ${found.slice(0, 4).map((d) => d.name).join(', or ')}.` };
     if (!KIND[tokens(words).at(-1)] && !many) return null;   // Perhaps not about a device at all.
-    return { unclear: known.devices.length ? `I do not know a device called ${tokens(words).join(' ')}.` : 'I do not know any plugs or lights yet. Open Smart home and look for devices.' };
+    return { unclear: known.devices.length ? `I do not know a device called ${tokens(words).join(' ')}.` : 'I do not know any plugs or lights yet. Say: find the devices around me.' };
   };
   m = s.match(/^(?:turn|switch|power|put) (on|off|of)(?: the| my)? (.+)$/) || s.match(/^(?:turn|switch|power|put) (.+) (on|off)$/) || s.match(/^(.+) (on|off)$/);
   if (m) {

@@ -17,8 +17,9 @@ else
     mkdir "$build/src"
     tar -xzf "$build/src.tar.gz" -C "$build/src" --strip-components=1
     chown -R "$TAURUS_USER" "$build"
+    harden="-fstack-protector-strong -D_FORTIFY_SOURCE=2"   # As in os/image/compile.sh.
     runuser -u "$TAURUS_USER" -- cmake -S "$build/src" -B "$build/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" \
+      -DBUILD_SHARED_LIBS=OFF -DCMAKE_C_FLAGS="$harden" -DCMAKE_CXX_FLAGS="$harden" -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-z,relro,-z,now" \
       -DGGML_OPENMP=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
       -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_APP=OFF
     # Two at a time: some files need over 1 GB of memory each.
