@@ -2,7 +2,7 @@
 
 An AI-first operating system for the Raspberry Pi 5 (4 GB), built on Linux.
 
-**Status: step 3 of 6.** Desktop, extension system, model manager and private on-device chat. The AI can check the device and suggest actions; every change waits for your approval, most can be undone, and all are listed in Activity. A master agent shares bigger tasks among smaller agents that you create and control. It answers to “Hey Taurus” or a name you choose, and speaks through the connected speaker or headphones. Say “find the devices around me” and its agents look, read the list aloud and connect what you pick. Version 0.3.0 runs on a real Pi 5; 0.5.0, which adds agents, sound, voice and smart home, has not yet.
+**Status: step 3 of 6.** Desktop, extension system, model manager and private on-device chat. The AI can check the device and suggest actions; every change waits for your approval, most can be undone, and all are listed in Activity. A master agent shares bigger tasks among smaller agents that you create and control. It answers to “Hey Taurus” or a name you choose, and speaks through the connected speaker or headphones. Say “find the devices around me” and its agents look, read the list aloud and connect what you pick. Version 0.3.0 runs on a real Pi 5; 0.5.1, which adds agents, sound, voice, smart home and system protection, has not yet.
 
 ## Try it on a Mac or PC
 
@@ -18,7 +18,7 @@ The simulator has no real AI: replies are canned. Its Wi-Fi networks and Bluetoo
 
 This repository does not include an image. [Build one](#build-the-image) first.
 
-1. In Raspberry Pi Imager, choose your Pi, then **Use custom** and select `releases/taurus-0.5.0-rpi5.img.xz`. Writing it erases the card.
+1. In Raspberry Pi Imager, choose your Pi, then **Use custom** and select `releases/taurus-0.5.1-rpi5.img.xz`. Writing it erases the card.
 2. Start the Pi with a screen and keyboard. The first start asks for a keyboard layout, user name and password, then opens the desktop.
 3. Click the Wi-Fi symbol at the top right. The first time, choose your country and time zone; then pick your network.
 4. Open Models, download one, and press Start. Then open Chat. Only the 1.5B model can suggest actions; the 0.5B model is chat only.
