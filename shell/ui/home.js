@@ -41,6 +41,12 @@ function nearbyRow(d) {
   p.className = 'about';
   p.textContent = d.needs ?? `${d.make} ${d.kind}. Not connected`;
   about.append(name, p);
+  if (d.detail) {
+    const detail = document.createElement('p');
+    detail.className = 'hint';
+    detail.textContent = `Technical detail: ${visible(d.detail)}`;
+    about.append(detail);
+  }
   const help = /Tuya/.test(d.make) ? 'tuyahelp' : 'tapohelp';
   li.append(about, d.needs
     ? button('Set up', 'plain', () => { $(help).open = true; $(help).scrollIntoView({ block: 'center' }); $(help).querySelector('input').focus(); })

@@ -29,8 +29,10 @@ PAIRING = 50  # Seconds a Zigbee device has to join.
 # Why a device that was found cannot be used yet, and what the person can do about it.
 NEEDS = {
     "account": "needs your TP-Link account. Enter the email and password of the Tapo app in Smart home, then look again",
-    "wrong": "did not accept the TP-Link account. Check the email and password in Smart home. Capital letters in the email count",
-    "blocked": "does not let other apps in. In the Tapo app, open Me, Third-Party Services, Third-Party Compatibility, and switch it on. Then look again",
+    "wrong": "did not accept the TP-Link account. Check the email and password in Smart home; capital letters in the email count. If you sign in to the Tapo app with Google or Apple, set a TP-Link password there first",
+    "blocked": "refused the login. In the Tapo app, open Me, Third-Party Services, and switch Third-Party Compatibility on. If it is on already, switch it off and on again, and update the device there. Wait a minute, then look again",
+    "silent": "was found but did not answer the login. Check that its Wi-Fi signal is good, close the Tapo app, and look again",
+    "odd": "answered in a way Taurus OS does not know yet. Update the device in the Tapo app, then look again",
     "key": "needs its Tuya key. Get the keys in Smart home, then look again",
 }
 
@@ -44,46 +46,105 @@ class Kasa:
     make = "TP-Link"
 
     def __init__(self, home):
-        self.home = home
+        self.home, self.turns, self.latest = home, {}, {}
 
     def account(self):
         from kasa import Credentials
         a = self.home.saved["accounts"].get("tplink")
         return Credentials(a["user"], a["password"]) if a else None
 
+    def turn(self, host):
+        """Some devices keep one login only, so a second one at the same moment throws the first out. One at a time, then."""
+        return self.turns.setdefault(host, asyncio.Lock())
+
+    @staticmethod
+    def reason(e):
+        """Which entry of NEEDS explains this failure."""
+        import kasa
+        if isinstance(e, kasa.UnsupportedDeviceError) or " 403 to handshake1" in str(e) or getattr(e, "error_code", None) == 1003:
+            return "blocked"   # 1003: it refuses before it has even seen the account.
+        if isinstance(e, kasa.AuthenticationError):
+            return "wrong"
+        return "silent" if isinstance(e, asyncio.TimeoutError) or type(e).__name__ == "_ConnectionError" else "odd"
+
+    async def log_in(self, device, host, about):
+        """Tries the login the device announced, twice, and then the usual one: after an update, some
+        announce a login that python-kasa does not know, or that fails, and still accept the usual one."""
+        import kasa
+        from kasa import DeviceConfig, DeviceConnectionParameters
+        account, scheme, failure = self.account(), about.get("mgt_encrypt_schm") or {}, None
+
+        async def announced():
+            # A new one each time: after a failure, python-kasa's own object stays half filled.
+            return await kasa.Device.connect(config=device.config)
+
+        async def usual():
+            kind = DeviceConnectionParameters.from_values(about["device_type"], "KLAP", login_version=2, https=False, http_port=scheme.get("http_port") or 80)
+            return await kasa.Device.connect(config=DeviceConfig(host=host, credentials=account, connection_type=kind))
+
+        ways = [announced, announced] if device else []
+        if account and str(about.get("device_type", "")).startswith("SMART.") and scheme.get("encrypt_type") != "KLAP":
+            ways.append(usual)
+        while ways:
+            way = ways.pop(0)
+            try:
+                return await asyncio.wait_for(way(), 12)
+            except (kasa.KasaException, asyncio.TimeoutError, OSError, ValueError, KeyError) as e:
+                print(f"kasa {host}: {way.__name__}: {e!r}", file=sys.stderr)
+                wrong = self.reason(e) == "wrong"
+                if wrong or not failure:
+                    failure = e
+                if wrong or not account:
+                    ways = [w for w in ways if w is usual]   # The same again would not help.
+            if ways:
+                await asyncio.sleep(1)
+        raise failure or kasa.UnsupportedDeviceError("no login it offers is known")
+
     async def find(self):
         import kasa
-        found, raw = [], {}
+        found, raw, met = [], {}, set()
 
         def heard(answer):
             raw[answer["meta"]["ip"]] = answer["discovery_response"].get("result", {})
 
-        def waiting(host, why):
+        def waiting(host, why, e):
             """Listed anyway, with what it needs: a device that silently goes missing helps nobody."""
             about = raw.get(host, {})
             model = tidy(about.get("device_model", "")).split("(")[0]
             make = "Tapo" if "TAPO" in str(about.get("device_type", "")).upper() else "Kasa"
+            scheme = (about.get("mgt_encrypt_schm") or {}).get("encrypt_type") or "no login type"
             found.append({"id": f"kasa-at-{clean(about.get('mac') or host)}", "name": f"{make} {model}".strip(), "address": host,
-                          "light": model.startswith("L"), "dim": False, "needs": why})
+                          "light": model.startswith("L"), "dim": False, "needs": why,
+                          "detail": f"{tidy(scheme)}, {' '.join(str(e).replace(host, 'it').split())[:140] or type(e).__name__}"})
+
+        async def meet(host, device=None, refusal=None):
+            # It answers every call, and is called on each network. Only the first answer counts.
+            if host in met:
+                if device:
+                    await device.disconnect()
+                return
+            met.add(host)
+            opened = [device]
+            async with self.turn(host):
+                try:
+                    opened.append(await self.log_in(device, host, raw.get(host, {})))
+                    found.extend(self.about(opened[-1]))
+                except Exception as e:   # One odd device must not hide the others.
+                    if refusal and self.reason(e) != "wrong":
+                        e = refusal      # What it announced says more than how the attempt after it failed.
+                    if host in raw:
+                        waiting(host, self.reason(e) if self.account() else "account", e)
+                finally:
+                    for d in filter(None, opened):
+                        await d.disconnect()
 
         async def seen(device):
-            try:
-                await device.update()
-                found.extend(self.about(device))
-            except kasa.AuthenticationError:
-                waiting(device.host, "wrong" if self.account() else "account")
-            except Exception as e:   # One odd device must not hide the others.
-                print(f"kasa {device.host}: {e!r}", file=sys.stderr)
-                if device.host in raw:
-                    waiting(device.host, "blocked" if self.account() else "account")
-            finally:
-                await device.disconnect()
+            await meet(device.host, device)
 
         async def refused(e):
-            print(f"kasa {e.host}: {e}", file=sys.stderr)
             # Cameras and vacuum cleaners answer too, but there is nothing here to switch.
             if e.host in raw and re.search("PLUG|SWITCH|BULB|HUB", str(raw[e.host].get("device_type", "")).upper()):
-                waiting(e.host, "blocked")
+                await meet(e.host, refusal=e)
 
         options = {"on_discovered_raw": heard, "credentials": self.account()}
         ask = {**options, "on_discovered": seen, "on_unsupported": refused, "discovery_timeout": LOOK}
@@ -95,7 +156,7 @@ class Kasa:
                     if device := await kasa.Discover.discover_single(host, discovery_timeout=3, on_unsupported=refused, **options):
                         await seen(device)
             await asyncio.gather(*map(single, self.home.neighbours()))
-        return list({d["id"]: d for d in found}.values())   # A device may have answered on two networks.
+        return found
 
     def about(self, device):
         """What can be switched: the device, or each socket of a strip and each switch of a hub."""
@@ -114,20 +175,44 @@ class Kasa:
         return light if light and light.has_feature("brightness") else None
 
     async def use(self, d, do=None):
+        host = d["address"]
+        async with self.turn(host):
+            # The sockets of a strip are read one after another; one login shows them all.
+            when, device = self.latest.get(host, (0, None))
+            if do or time.monotonic() - when > 2:
+                device = await self.visit(d, do)
+                self.latest[host] = time.monotonic(), device
+        try:
+            part = self.part(device, d)
+        except StopIteration as e:
+            raise OSError("that part is gone") from e
+        light = self.light(part)
+        return {"on": part.is_on, "level": light.brightness if light else None}
+
+    @staticmethod
+    def part(device, d):
+        return next(c for c in device.children if c.device_id == d["child"]) if d.get("child") else device
+
+    async def visit(self, d, do):
+        """Logs in, does what is asked, and leaves with the state the device is in then."""
         import kasa
-        config = kasa.DeviceConfig.from_dict(d["config"])
-        config.credentials, config.timeout = self.account(), QUICK
+        for last in (False, True):
+            config = kasa.DeviceConfig.from_dict(d["config"])
+            config.credentials, config.timeout = self.account(), QUICK
+            try:
+                device = await kasa.Device.connect(config=config)
+                break
+            except kasa.AuthenticationError as e:
+                raise Problem(f"{d['name']} {NEEDS[self.reason(e)]}.") from None
+            except kasa.KasaException as e:   # Perhaps the Tapo app logged in at the same moment.
+                if last:
+                    raise OSError(str(e)) from e
+                await asyncio.sleep(0.5)
         try:
-            device = await kasa.Device.connect(config=config)
-        except kasa.AuthenticationError:
-            raise Problem(f"{d['name']} did not accept the TP-Link account.") from None
-        try:
-            part = next(c for c in device.children if c.device_id == d["child"]) if d.get("child") else device
             if do:
-                await do(part)
+                await do(self.part(device, d))
                 await device.update()
-            light = self.light(part)
-            return {"on": part.is_on, "level": light.brightness if light else None}
+            return device
         except (kasa.KasaException, StopIteration) as e:
             raise OSError(str(e)) from e
         finally:
@@ -606,7 +691,7 @@ class Home:
         d = self.saved["devices"][i]
         return {"id": i, "name": d["name"], "make": d["make"], "kind": "light" if d["light"] else "plug", "can_dim": d["dim"],
                 "on": state["on"] if state else None, "level": state["level"] if state else None, "reachable": error is None,
-                "added": d.get("added", True), "needs": f"{d['name']} {NEEDS[d['needs']]}." if d.get("needs") else None}
+                "added": d.get("added", True), "needs": f"{d['name']} {NEEDS[d['needs']]}." if d.get("needs") else None, "detail": d.get("detail")}
 
     async def list(self):
         for i, d in self.saved["devices"].items():
@@ -705,7 +790,7 @@ class Home:
         return {"message": f"{d['name']} was removed. Looking for devices adds it again."}
 
     async def account(self, user, password):
-        self.saved["accounts"]["tplink"] = {"user": user, "password": password}
+        self.saved["accounts"]["tplink"] = {"user": user.strip(), "password": password}
         self.save()
         return {"message": "Saved on this device."}
 

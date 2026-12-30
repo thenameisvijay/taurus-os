@@ -1,6 +1,7 @@
 """Runs the service against pretend devices that speak the real protocols.
 Needs the libraries, so run it on a device with Taurus OS: python3 home/test_home.py"""
 import asyncio
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 os.environ["TAURUS_HOME_BROADCAST"] = "127.0.0.1"
@@ -137,16 +139,59 @@ class Web(http.server.BaseHTTPRequestHandler):
 
 
 class Tapo(http.server.BaseHTTPRequestHandler):
-    """A newer Tapo switch: it answers a search, and nothing else without the right account."""
+    """A Tapo switch with TP-Link's real login. Like some real ones, it keeps one login only: a new one throws the last out."""
     log_message = lambda *_: None
-    scheme = "KLAP"
+    protocol_version = "HTTP/1.1"
+    scheme, on, logins, session, refuses, port = "KLAP", False, 0, None, 0, 0
+    sha = staticmethod(lambda b: hashlib.sha256(b).digest())
+    account = sha(b"".join(hashlib.sha1(t).digest() for t in (b"Me@x", b"yes")))
+
+    def out(self, status, body=b"", cookie=None):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        if cookie:
+            self.send_header("Set-Cookie", f"TP_SESSIONID={cookie};TIMEOUT=86400")
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        self.send_response(200)
-        self.send_header("Content-Length", "48")
-        self.end_headers()
-        self.wfile.write(bytes(48))
+        body, sha, cls = self.rfile.read(int(self.headers["Content-Length"])), self.sha, type(self)
+        if self.path == "/app":   # The older login, which some firmware announces and then refuses.
+            return self.out(200, b'{"error_code": 1003}')
+        cookie = (self.headers.get("Cookie") or "").partition("TP_SESSIONID=")[2].split(";")[0]
+        if self.path == "/app/handshake1":
+            cls.logins += 1
+            cls.session = (str(cls.logins), body, os.urandom(16))
+            time.sleep(0.1)   # Long enough for a second login to get in between.
+            return self.out(200, cls.session[2] + sha(body + cls.session[2] + self.account), cls.session[0])
+        name, local, remote = cls.session
+        if cookie != name or cls.refuses:
+            cls.refuses = max(0, cls.refuses - 1)
+            return self.out(403)
+        if self.path == "/app/handshake2":
+            return self.out(200 if body == sha(remote + local + self.account) else 403)
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        base, count = local + remote + self.account, struct.pack(">i", int(self.path.partition("seq=")[2]))
+        cipher = Cipher(algorithms.AES(sha(b"lsk" + base)[:16]), modes.CBC(sha(b"iv" + base)[:12] + count))
+        d = cipher.decryptor()
+        plain = d.update(body[32:]) + d.finalize()
+        asked = json.loads(plain[:-plain[-1]])
+        many = asked["method"] == "multipleRequest"
+        answers = [{"method": r["method"], **self.answer(r["method"], r.get("params"))} for r in (asked["params"]["requests"] if many else [asked])]
+        text = json.dumps({"result": {"responses": answers}, "error_code": 0} if many else answers[0]).encode()
+        text += bytes([16 - len(text) % 16]) * (16 - len(text) % 16)
+        e = cipher.encryptor()
+        sealed = e.update(text) + e.finalize()
+        self.out(200, sha(sha(b"ldk" + base)[:28] + count + sealed) + sealed)
+
+    def answer(self, what, args):
+        if what == "set_device_info":
+            type(self).on = args["device_on"]
+            return {"error_code": 0}
+        known = {"component_nego": {"component_list": [{"id": "device", "ver_code": 2}]},
+                 "get_device_info": {"device_id": "ABC", "type": "SMART.TAPOSWITCH", "model": "S505", "nickname": "SGFsbA==", "device_on": self.on,
+                                     "fw_ver": "1.0.2 Build 1", "hw_ver": "1.0", "mac": "AA-BB-CC-00-00-09", "specs": "", "region": "UTC", "time_diff": 0, "ssid": "eA==", "rssi": -40, "signal_level": 3}}
+        return {"result": known[what], "error_code": 0} if what in known else {"error_code": -1008}
 
     @classmethod
     def start(cls):
@@ -177,7 +222,6 @@ class TuyaPlug:
         threading.Thread(target=self.shout, daemon=True).start()
 
     def shout(self):
-        import time
         import tinytuya
         hello = tinytuya.encrypt(json.dumps({"ip": "127.0.0.1", "gwId": "bf00aa11", "version": "3.3"}).encode(), tinytuya.udpkey)
         packet = tinytuya.pack_message(tinytuya.TuyaMessage(0, 0x13, 0, bytes(4) + hello, 0))
@@ -326,7 +370,8 @@ class Everything(unittest.IsolatedAsyncioTestCase):
     async def test_a_tapo_switch_is_listed_with_what_it_needs(self):
         h = home.Home()
         h.everyone = "127.0.0.2"   # The library hears each address once, and the Kasa plug has the first.
-        for scheme, account, says in (("KLAP", None, "TP-Link account"), ("KLAP", ("me@x", "no"), "did not accept"), ("TPAP", None, "Third-Party Compatibility")):
+        for scheme, account, says in (("KLAP", None, "needs your TP-Link account"), ("TPAP", None, "needs your TP-Link account"), ("KLAP", ("me@x", "no"), "did not accept"),
+                                      ("TPAP", ("me@x", "no"), "did not accept"), ("AES", ("me@x", "no"), "did not accept")):
             Tapo.scheme = scheme
             if account:
                 await h.account(*account)
@@ -337,6 +382,27 @@ class Everything(unittest.IsolatedAsyncioTestCase):
                 await h.connect(d["id"])
         Tapo.scheme = None
         self.assertNotIn("Tapo S505", [x["name"] for x in (await h.find())["devices"]])
+
+    async def test_a_tapo_switch_that_keeps_one_login(self):
+        h = home.Home()
+        h.everywhere = lambda: ["127.0.0.2"] * 3   # As with cable and Wi-Fi: it hears every call and answers each one.
+        await h.account(" Me@x ", "yes")
+        for scheme, refuses in (("KLAP", 0), ("KLAP", 1), ("AES", 0), ("TPAP", 0)):   # What it announces, and how often it fails first.
+            with self.subTest(scheme=scheme, refuses=refuses):
+                Tapo.scheme, Tapo.refuses, Tapo.logins = scheme, refuses, 0
+                there = [x for x in (await h.find())["devices"] if x["make"] == "TP-Link"]
+                self.assertEqual([(x["name"], x["needs"]) for x in there], [("Hall", None)])
+                self.assertEqual(Tapo.logins, 1 + refuses)
+                hall = there[0]["id"]
+                self.assertIn("Connected to Hall", (await h.connect(hall))["message"])
+                await h.switch(hall, True)
+                self.assertTrue(Tapo.on)
+                Tapo.refuses = 1   # The Tapo app logs in at the same moment.
+                await h.switch(hall, False)
+                self.assertFalse(Tapo.on)
+                self.assertEqual([(x["on"], x["reachable"]) for x in (await h.list())["devices"] if x["id"] == hall], [(False, True)])
+                await h.forget(hall)
+        Tapo.scheme = None
 
     async def test_tuya_with_its_key(self):
         h, asked = home.Home(), []
